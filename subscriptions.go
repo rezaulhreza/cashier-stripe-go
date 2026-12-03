@@ -2,6 +2,7 @@ package cashier
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 )
@@ -9,13 +10,23 @@ import (
 // Subscriptions returns the subscriptions in the store that match q, attached
 // to the client so their Stripe methods work. It sets q.Now to the current
 // time when it is zero, and the Keep fields from the [Config].
+//
+// These subscriptions do not know their owner model, so changes to them send
+// no tax rates from the model, and [Subscription.SyncTaxRates] returns an
+// error. Load a subscription with [Customer.Subscription] when the model has
+// tax rates.
 func (c *Cashier[M]) Subscriptions(ctx context.Context, q SubscriptionQuery) ([]*Subscription, error) {
 	return c.subscriptions(ctx, q, nil)
 }
 
 // Billables returns the billable records that match q. It sets q.Now to the
 // current time when it is zero.
+//
+// It returns an error that wraps [ErrInvalidArgument] when q has no scope.
 func (c *Cashier[M]) Billables(ctx context.Context, q BillableQuery) ([]*BillableRecord, error) {
+	if q.Scope != ScopeOnGenericTrial && q.Scope != ScopeExpiredGenericTrial {
+		return nil, fmt.Errorf("%w: billable query scope %d", ErrInvalidArgument, q.Scope)
+	}
 	if q.Now.IsZero() {
 		q.Now = time.Now()
 	}

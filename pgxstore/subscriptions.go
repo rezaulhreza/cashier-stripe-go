@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	cashier "github.com/rezaulhreza/cashier-stripe-go"
 )
@@ -269,17 +270,78 @@ func (s *Store) itemArgs(subscriptionID int64, item *cashier.SubscriptionItem) [
 		item.MeterID, item.MeterEventName, s.toColumn(item.CreatedAt), s.toColumn(item.UpdatedAt)}
 }
 
-// UpdateSubscription implements [cashier.Store].
-func (s *Store) UpdateSubscription(ctx context.Context, sub *cashier.Subscription) error {
-	tag, err := s.db.Exec(ctx, s.sql.updateSub, sub.StripeStatus, sub.StripePrice, sub.Quantity,
-		s.toColumn(sub.TrialEndsAt), s.toColumn(sub.EndsAt), s.toColumn(sub.UpdatedAt), sub.ID)
-	if err != nil {
-		return fmt.Errorf("pgxstore: update subscription: %w", err)
+// UpdateSubscription implements [cashier.Store]. With u.Items it writes the
+// subscription and its items in one transaction.
+func (s *Store) UpdateSubscription(ctx context.Context, sub *cashier.Subscription, u cashier.SubscriptionUpdate) error {
+	set := []string{"updated_at = $1"}
+	args := []any{s.toColumn(sub.UpdatedAt)}
+	for _, f := range u.Fields {
+		var col string
+		var v any
+		switch f {
+		case cashier.FieldStripeStatus:
+			col, v = "stripe_status", sub.StripeStatus
+		case cashier.FieldStripePrice:
+			col, v = "stripe_price", sub.StripePrice
+		case cashier.FieldQuantity:
+			col, v = "quantity", sub.Quantity
+		case cashier.FieldTrialEndsAt:
+			col, v = "trial_ends_at", s.toColumn(sub.TrialEndsAt)
+		case cashier.FieldEndsAt:
+			col, v = "ends_at", s.toColumn(sub.EndsAt)
+		default:
+			continue
+		}
+		args = append(args, v)
+		set = append(set, fmt.Sprintf("%s = $%d", col, len(args)))
 	}
-	if tag.RowsAffected() == 0 {
-		return subscriptionNotFound(sub.ID)
+	args = append(args, sub.ID)
+	sql := fmt.Sprintf("update subscriptions set %s where id = $%d", strings.Join(set, ", "), len(args))
+
+	write := func(ctx context.Context, db interface {
+		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	}) error {
+		tag, err := db.Exec(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return subscriptionNotFound(sub.ID)
+		}
+		return nil
 	}
-	return nil
+	if !u.Items {
+		err := write(ctx, s.db)
+		if err != nil && !errors.Is(err, cashier.ErrSubscriptionNotFound) {
+			return fmt.Errorf("pgxstore: update subscription: %w", err)
+		}
+		return err
+	}
+	return s.inTx(ctx, "update subscription", func(tx pgx.Tx) error {
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+		ids := make([]int64, len(sub.Items))
+		keep := make([]string, len(sub.Items))
+		for i, item := range sub.Items {
+			err := tx.QueryRow(ctx, upsertItemSQL, s.itemArgs(sub.ID, item)...).Scan(&ids[i])
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("subscription item %s belongs to another subscription", item.StripeID)
+			}
+			if err != nil {
+				return err
+			}
+			keep[i] = item.StripeID
+		}
+		if _, err := tx.Exec(ctx, `delete from subscription_items
+	where subscription_id = $1 and not (stripe_id = any($2))`, sub.ID, keep); err != nil {
+			return err
+		}
+		for i, item := range sub.Items {
+			item.ID, item.SubscriptionID = ids[i], sub.ID
+		}
+		return nil
+	})
 }
 
 // DeleteSubscription implements [cashier.Store].
@@ -297,52 +359,6 @@ func (s *Store) DeleteSubscription(ctx context.Context, id int64) error {
 		}
 		return nil
 	})
-}
-
-// SaveSubscriptionItem implements [cashier.Store]. An item with the same
-// Stripe ID that belongs to another subscription is an error.
-func (s *Store) SaveSubscriptionItem(ctx context.Context, item *cashier.SubscriptionItem) error {
-	return s.inTx(ctx, "save subscription item", func(tx pgx.Tx) error {
-		if err := subscriptionExists(ctx, tx, item.SubscriptionID); err != nil {
-			return err
-		}
-		var id int64
-		err := tx.QueryRow(ctx, upsertItemSQL, s.itemArgs(item.SubscriptionID, item)...).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("subscription item %s belongs to another subscription", item.StripeID)
-		}
-		if err != nil {
-			return err
-		}
-		item.ID = id
-		return nil
-	})
-}
-
-// DeleteSubscriptionItemsExcept implements [cashier.Store].
-func (s *Store) DeleteSubscriptionItemsExcept(ctx context.Context, subscriptionID int64, keep []string) error {
-	return s.inTx(ctx, "delete subscription items", func(tx pgx.Tx) error {
-		if err := subscriptionExists(ctx, tx, subscriptionID); err != nil {
-			return err
-		}
-		if keep == nil {
-			keep = []string{}
-		}
-		_, err := tx.Exec(ctx, `delete from subscription_items
-	where subscription_id = $1 and not (stripe_id = any($2))`, subscriptionID, keep)
-		return err
-	})
-}
-
-func subscriptionExists(ctx context.Context, tx pgx.Tx, id int64) error {
-	var found bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from subscriptions where id = $1)`, id).Scan(&found); err != nil {
-		return err
-	}
-	if !found {
-		return subscriptionNotFound(id)
-	}
-	return nil
 }
 
 func subscriptionNotFound(id int64) error {

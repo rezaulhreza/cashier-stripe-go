@@ -46,10 +46,11 @@ var (
 	// request path. The call makes no request.
 	ErrInvalidSubscription = errors.New("cashier: invalid subscription")
 
-	// ErrDetachedSubscription reports a call to Stripe on a [Subscription]
-	// that the library did not return, such as one built by hand. Load it
-	// through [Customer.Subscription] or [Cashier.Subscriptions] first.
-	ErrDetachedSubscription = errors.New("cashier: subscription has no client")
+	// ErrDetached reports a call to Stripe on a [Subscription], a
+	// [SubscriptionItem] or a [Payment] that the library did not return, such
+	// as one built by hand. Load it through the library first, for example
+	// with [Customer.Subscription].
+	ErrDetached = errors.New("cashier: value has no client")
 
 	// ErrSubscriptionUpdate reports a change that a subscription cannot take:
 	// its first payment is incomplete, the price is already on it, or the

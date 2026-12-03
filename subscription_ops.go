@@ -54,7 +54,7 @@ func (s *Subscription) SyncStripeStatus(ctx context.Context) error {
 		return err
 	}
 	s.StripeStatus = string(got.Status)
-	return s.save(ctx)
+	return s.save(ctx, false, FieldStripeStatus)
 }
 
 // UsesFlexibleBilling reports whether Stripe bills the subscription in the
@@ -101,7 +101,7 @@ func (s *Subscription) IncrementAndInvoice(ctx context.Context, count int64) err
 	if err := s.guardIncomplete(); err != nil {
 		return err
 	}
-	s.AlwaysInvoice()
+	defer s.invoiceOnce()()
 	return s.IncrementQuantity(ctx, count)
 }
 
@@ -111,7 +111,7 @@ func (s *Subscription) IncrementAndInvoiceFor(ctx context.Context, price string,
 	if err := s.guardIncomplete(); err != nil {
 		return err
 	}
-	s.AlwaysInvoice()
+	defer s.invoiceOnce()()
 	return s.IncrementQuantityFor(ctx, price, count)
 }
 
@@ -160,10 +160,7 @@ func (s *Subscription) UpdateQuantity(ctx context.Context, quantity int64) error
 	s.StripeStatus = string(got.Status)
 	q := stripeItemQuantity(got, item.StripeID, quantity)
 	s.Quantity, item.Quantity = &q, cloneInt64(&q)
-	if err := s.save(ctx); err != nil {
-		return err
-	}
-	if err := s.saveItem(ctx, item); err != nil {
+	if err := s.save(ctx, true, FieldStripeStatus, FieldQuantity); err != nil {
 		return err
 	}
 	return s.handlePaymentFailure(ctx, "", &s.behaviour)
@@ -177,31 +174,38 @@ func (s *Subscription) changeItemQuantity(ctx context.Context, price string, nex
 	if err != nil {
 		return err
 	}
+	// The item takes the subscription's settings for this one change. The
+	// confirmation settings apply once, so they are reset on s too.
+	saved := item.behaviour
 	item.behaviour = s.behaviour
+	s.skipConfirm, s.confirmOpts = false, nil
+	defer func() { item.behaviour = saved }()
 	return item.UpdateQuantity(ctx, next(derefInt(item.Quantity)))
 }
 
 // AnchorBillingCycleOn sets the billing cycle anchor that the next swap
-// sends.
+// sends. The setting is used once.
 func (s *Subscription) AnchorBillingCycleOn(t time.Time) *Subscription {
 	s.anchor = t.Unix()
 	return s
 }
 
 // AnchorBillingCycleNow makes the next swap start a new billing period now.
+// The setting is used once.
 func (s *Subscription) AnchorBillingCycleNow() *Subscription {
 	s.anchor = "now"
 	return s
 }
 
 // WithBillingThresholds sets the billing thresholds that the next swap sends.
+// The setting is used once.
 func (s *Subscription) WithBillingThresholds(thresholds Options) *Subscription {
 	s.thresholds = thresholds
 	return s
 }
 
 // WithPromotionCode sets a promotion code, by its ID, that the next swap
-// applies.
+// applies. The setting is used once.
 func (s *Subscription) WithPromotionCode(promotionCodeID string) *Subscription {
 	s.promotion = promotionCodeID
 	return s
@@ -227,7 +231,7 @@ func (s *Subscription) EndTrial(ctx context.Context) error {
 		return err
 	}
 	s.TrialEndsAt = nil
-	return s.save(ctx)
+	return s.save(ctx, false, FieldTrialEndsAt)
 }
 
 // ExtendTrial moves the end of the trial to t. It returns an error that wraps
@@ -244,7 +248,7 @@ func (s *Subscription) ExtendTrial(ctx context.Context, t time.Time) error {
 	}
 	trial := t.Truncate(time.Second)
 	s.TrialEndsAt = &trial
-	return s.save(ctx)
+	return s.save(ctx, false, FieldTrialEndsAt)
 }
 
 // Swap replaces the prices of the subscription with prices. A
@@ -260,13 +264,13 @@ func (s *Subscription) Swap(ctx context.Context, prices []string, opts Options) 
 
 // SwapAndInvoice swaps the prices and invoices the customer at once.
 func (s *Subscription) SwapAndInvoice(ctx context.Context, prices []string, opts Options) error {
-	s.AlwaysInvoice()
+	defer s.invoiceOnce()()
 	return s.Swap(ctx, prices, opts)
 }
 
 // SwapItemsAndInvoice swaps the items and invoices the customer at once.
 func (s *Subscription) SwapItemsAndInvoice(ctx context.Context, items []SwapItem, opts Options) error {
-	s.AlwaysInvoice()
+	defer s.invoiceOnce()()
 	return s.SwapItems(ctx, items, opts)
 }
 
@@ -284,6 +288,11 @@ func (s *Subscription) SwapItems(ctx context.Context, items []SwapItem, opts Opt
 	if len(items) == 0 {
 		return fmt.Errorf("%w: swap needs at least one price", ErrInvalidArgument)
 	}
+	for _, it := range items {
+		if it.Price == "" {
+			return fmt.Errorf("%w: every swap item needs a Price; for price_data, use a label of your own", ErrInvalidArgument)
+		}
+	}
 	if err := s.guardIncomplete(); err != nil {
 		return err
 	}
@@ -294,13 +303,20 @@ func (s *Subscription) SwapItems(ctx context.Context, items []SwapItem, opts Opt
 	if err != nil {
 		return err
 	}
+	s.anchor, s.thresholds, s.promotion = nil, nil, ""
 	got, err := s.UpdateStripeSubscription(ctx, payload)
 	if err != nil {
 		return err
 	}
 	s.StripeStatus = string(got.Status)
-	s.EndsAt = nil
-	if err := s.syncItems(ctx, got); err != nil {
+	fields := []SubscriptionField{FieldStripeStatus}
+	// A cancellation ends only when the swap told Stripe so and Stripe
+	// applied the swap; a pending update keeps it.
+	if payload["cancel_at_period_end"] == false && got.PendingUpdate == nil {
+		s.EndsAt = nil
+		fields = append(fields, FieldEndsAt)
+	}
+	if err := s.syncItems(ctx, got, fields...); err != nil {
 		return err
 	}
 	return s.handlePaymentFailure(ctx, "", &s.behaviour)
@@ -394,28 +410,22 @@ func (s *Subscription) swapPayload(ctx context.Context, items []SwapItem, opts O
 }
 
 // syncItems makes the local items match the items of got, sets the single
-// price and quantity, and saves the subscription.
-func (s *Subscription) syncItems(ctx context.Context, got *stripe.Subscription) error {
+// price and quantity, and saves them with fields in one store call.
+func (s *Subscription) syncItems(ctx context.Context, got *stripe.Subscription, fields ...SubscriptionField) error {
 	items, err := s.e.localItems(ctx, got)
 	if err != nil {
 		return err
 	}
-	s.Items = items
-	s.setSinglePrice()
-	if err := s.save(ctx); err != nil {
-		return err
-	}
-	keep := make([]string, len(items))
-	for i, item := range items {
-		keep[i] = item.StripeID
-		if err := s.saveItem(ctx, item); err != nil {
-			return err
+	for _, item := range items {
+		for _, old := range s.Items {
+			if old.StripeID == item.StripeID {
+				item.ID, item.CreatedAt = old.ID, old.CreatedAt
+			}
 		}
 	}
-	if err := s.e.store.DeleteSubscriptionItemsExcept(ctx, s.ID, keep); err != nil {
-		return fmt.Errorf("cashier: delete the old items of subscription %s: %w", s.StripeID, err)
-	}
-	return nil
+	s.Items = items
+	s.setSinglePrice()
+	return s.save(ctx, true, append(fields, FieldStripePrice, FieldQuantity)...)
 }
 
 // AddPrice adds price with quantity to the subscription. It returns an error
@@ -427,7 +437,7 @@ func (s *Subscription) AddPrice(ctx context.Context, price string, quantity int6
 
 // AddPriceAndInvoice adds price and invoices the customer at once.
 func (s *Subscription) AddPriceAndInvoice(ctx context.Context, price string, quantity int64, opts Options) error {
-	s.AlwaysInvoice()
+	defer s.invoiceOnce()()
 	return s.addPrice(ctx, price, &quantity, opts)
 }
 
@@ -439,7 +449,7 @@ func (s *Subscription) AddMeteredPrice(ctx context.Context, price string, opts O
 // AddMeteredPriceAndInvoice adds a metered price and invoices the customer at
 // once.
 func (s *Subscription) AddMeteredPriceAndInvoice(ctx context.Context, price string, opts Options) error {
-	s.AlwaysInvoice()
+	defer s.invoiceOnce()()
 	return s.addPrice(ctx, price, nil, opts)
 }
 
@@ -473,21 +483,14 @@ func (s *Subscription) addPrice(ctx context.Context, price string, quantity *int
 	if err != nil {
 		return err
 	}
-	item.SubscriptionID = s.ID
-	now := nowSecond()
-	item.CreatedAt = &now
-	if err := s.saveItem(ctx, item); err != nil {
-		return err
-	}
-	s.Items = append(s.Items, item)
-
 	got, err := s.AsStripeSubscription(ctx)
 	if err != nil {
 		return err
 	}
+	s.Items = append(s.Items, item)
 	s.StripePrice, s.Quantity = nil, nil
 	s.StripeStatus = string(got.Status)
-	if err := s.save(ctx); err != nil {
+	if err := s.save(ctx, true, FieldStripeStatus, FieldStripePrice, FieldQuantity); err != nil {
 		return err
 	}
 	return s.handlePaymentFailure(ctx, "", &s.behaviour)
@@ -528,18 +531,10 @@ func (s *Subscription) RemovePrice(ctx context.Context, price string) error {
 	}
 
 	s.Items = slices.DeleteFunc(s.Items, func(i *SubscriptionItem) bool { return i.StripePrice == price })
-	keep := make([]string, len(s.Items))
-	for i, it := range s.Items {
-		keep[i] = it.StripeID
-	}
-	if err := s.e.store.DeleteSubscriptionItemsExcept(ctx, s.ID, keep); err != nil {
-		return fmt.Errorf("cashier: delete the item of price %q: %w", price, err)
-	}
 	if len(s.Items) < 2 {
 		s.setSinglePrice()
-		return s.save(ctx)
 	}
-	return nil
+	return s.save(ctx, true, FieldStripePrice, FieldQuantity)
 }
 
 // Cancel cancels the subscription at the end of its period. A subscription
@@ -553,12 +548,22 @@ func (s *Subscription) Cancel(ctx context.Context, opts Options) error {
 		return err
 	}
 	s.StripeStatus = string(got.Status)
-	if s.OnTrial() {
+	switch {
+	case s.OnTrial():
 		s.EndsAt = cloneTimePtr(s.TrialEndsAt)
-	} else {
+	case periodEnd(got) != nil:
 		s.EndsAt = periodEnd(got)
+	case got.CancelAt != 0:
+		s.EndsAt = unixTime(got.CancelAt)
+	default:
+		if s.EndsAt, err = s.CurrentPeriodEnd(ctx); err != nil {
+			return err
+		}
 	}
-	return s.save(ctx)
+	if s.EndsAt == nil {
+		return fmt.Errorf("%w: Stripe gave no end for the period of subscription %s", ErrSubscriptionUpdate, s.StripeID)
+	}
+	return s.save(ctx, false, FieldStripeStatus, FieldEndsAt)
 }
 
 // CancelAt cancels the subscription at t. Keys in opts go to Stripe.
@@ -576,7 +581,7 @@ func (s *Subscription) CancelAt(ctx context.Context, t time.Time, opts Options) 
 		ends := t.Truncate(time.Second)
 		s.EndsAt = &ends
 	}
-	return s.save(ctx)
+	return s.save(ctx, false, FieldStripeStatus, FieldEndsAt)
 }
 
 // CancelNow cancels the subscription at once. With the default proration
@@ -614,7 +619,7 @@ func (s *Subscription) MarkAsCanceled(ctx context.Context) error {
 	now := nowSecond()
 	s.StripeStatus = string(stripe.SubscriptionStatusCanceled)
 	s.EndsAt = &now
-	return s.save(ctx)
+	return s.save(ctx, false, FieldStripeStatus, FieldEndsAt)
 }
 
 // Resume undoes a cancellation while the subscription is on its grace period.
@@ -634,7 +639,7 @@ func (s *Subscription) Resume(ctx context.Context) error {
 	}
 	s.StripeStatus = string(got.Status)
 	s.EndsAt = nil
-	return s.save(ctx)
+	return s.save(ctx, false, FieldStripeStatus, FieldEndsAt)
 }
 
 // CurrentPeriodStart returns the earliest start of the current period among
@@ -667,7 +672,14 @@ func (s *Subscription) period(ctx context.Context, field func(*stripe.Subscripti
 
 // SyncTaxRates sends the model's current tax rates to the subscription and
 // its items. Rates that the model no longer has are removed.
+//
+// It returns an error that wraps [ErrDetached], without a request, for a
+// subscription loaded without its owner, such as one from
+// [Cashier.Subscriptions], because it cannot read the owner's rates.
 func (s *Subscription) SyncTaxRates(ctx context.Context) error {
+	if s.owner == nil {
+		return fmt.Errorf("%w: subscription %s was loaded without its owner; load it with Customer.Subscription", ErrDetached, s.StripeID)
+	}
 	var rates any
 	if r := taxRates(s.owner); r != nil {
 		rates = r
@@ -781,9 +793,6 @@ func (i *SubscriptionItem) UpdateQuantity(ctx context.Context, quantity int64) e
 	}
 	q := got.Quantity
 	i.Quantity = &q
-	if err := sub.saveItem(ctx, i); err != nil {
-		return err
-	}
 	return sub.afterItemChange(ctx, i, &i.behaviour)
 }
 
@@ -795,7 +804,9 @@ func (i *SubscriptionItem) IncrementQuantity(ctx context.Context, count int64) e
 // IncrementAndInvoice adds count to the item's quantity and invoices the
 // customer at once.
 func (i *SubscriptionItem) IncrementAndInvoice(ctx context.Context, count int64) error {
+	saved := i.proration
 	i.AlwaysInvoice()
+	defer func() { i.proration = saved }()
 	return i.IncrementQuantity(ctx, count)
 }
 
@@ -836,20 +847,19 @@ func (i *SubscriptionItem) Swap(ctx context.Context, price string, opts Options)
 	}
 	i.StripeProduct, i.StripePrice = local.StripeProduct, local.StripePrice
 	i.Quantity, i.MeterID, i.MeterEventName = local.Quantity, local.MeterID, local.MeterEventName
-	if err := sub.saveItem(ctx, i); err != nil {
-		return err
-	}
 	return sub.afterItemChange(ctx, i, &i.behaviour)
 }
 
 // SwapAndInvoice moves the item to price and invoices the customer at once.
 func (i *SubscriptionItem) SwapAndInvoice(ctx context.Context, price string, opts Options) error {
+	saved := i.proration
 	i.AlwaysInvoice()
+	defer func() { i.proration = saved }()
 	return i.Swap(ctx, price, opts)
 }
 
 // afterItemChange copies an item change to a one-price subscription, syncs
-// the status and checks the payment.
+// the status, saves the subscription with its items and checks the payment.
 func (s *Subscription) afterItemChange(ctx context.Context, item *SubscriptionItem, b *behaviour) error {
 	got, err := s.AsStripeSubscription(ctx)
 	if err != nil {
@@ -860,7 +870,10 @@ func (s *Subscription) afterItemChange(ctx context.Context, item *SubscriptionIt
 		s.StripePrice, s.Quantity = &price, cloneInt64(item.Quantity)
 	}
 	s.StripeStatus = string(got.Status)
-	if err := s.save(ctx); err != nil {
+	if !slices.Contains(s.Items, item) {
+		return fmt.Errorf("%w: item %s is not one of the items of subscription %s", ErrSubscriptionItemNotFound, item.StripeID, s.StripeID)
+	}
+	if err := s.save(ctx, true, FieldStripeStatus, FieldStripePrice, FieldQuantity); err != nil {
 		return err
 	}
 	return s.handlePaymentFailure(ctx, "", b)
@@ -914,7 +927,7 @@ func (i *SubscriptionItem) callItem(ctx context.Context, method string, opts Opt
 
 func (i *SubscriptionItem) subscription() (*Subscription, error) {
 	if i.sub == nil || i.sub.e == nil {
-		return nil, fmt.Errorf("%w: item %s was not reached through a loaded subscription", ErrDetachedSubscription, i.StripeID)
+		return nil, fmt.Errorf("%w: item %s was not reached through a loaded subscription", ErrDetached, i.StripeID)
 	}
 	return i.sub, nil
 }
@@ -929,7 +942,7 @@ func (i *SubscriptionItem) path() (string, error) {
 
 func (s *Subscription) path() (string, error) {
 	if s.e == nil {
-		return "", fmt.Errorf("%w: subscription %s", ErrDetachedSubscription, s.StripeID)
+		return "", fmt.Errorf("%w: subscription %s", ErrDetached, s.StripeID)
 	}
 	segment, ok := pathSegment(s.StripeID)
 	if !ok {
@@ -938,29 +951,34 @@ func (s *Subscription) path() (string, error) {
 	return "/v1/subscriptions/" + segment, nil
 }
 
-// save writes the state columns of s with a new update time.
-func (s *Subscription) save(ctx context.Context) error {
+// save writes fields and a new update time, and with items also the items,
+// in one store call.
+func (s *Subscription) save(ctx context.Context, items bool, fields ...SubscriptionField) error {
 	if s.e == nil {
-		return fmt.Errorf("%w: subscription %s", ErrDetachedSubscription, s.StripeID)
+		return fmt.Errorf("%w: subscription %s", ErrDetached, s.StripeID)
 	}
 	now := nowSecond()
 	s.UpdatedAt = &now
-	if err := s.e.store.UpdateSubscription(ctx, s); err != nil {
+	if items {
+		for _, item := range s.Items {
+			item.sub, item.UpdatedAt = s, &now
+			if item.CreatedAt == nil {
+				item.CreatedAt = &now
+			}
+		}
+	}
+	if err := s.e.store.UpdateSubscription(ctx, s, SubscriptionUpdate{Fields: fields, Items: items}); err != nil {
 		return fmt.Errorf("cashier: save subscription %s: %w", s.StripeID, err)
 	}
 	return nil
 }
 
-func (s *Subscription) saveItem(ctx context.Context, item *SubscriptionItem) error {
-	now := nowSecond()
-	item.SubscriptionID, item.UpdatedAt, item.sub = s.ID, &now, s
-	if item.CreatedAt == nil {
-		item.CreatedAt = &now
-	}
-	if err := s.e.store.SaveSubscriptionItem(ctx, item); err != nil {
-		return fmt.Errorf("cashier: save subscription item %s: %w", item.StripeID, err)
-	}
-	return nil
+// invoiceOnce sets the proration behaviour to always invoice and returns a
+// function that restores the earlier setting.
+func (s *Subscription) invoiceOnce() func() {
+	saved := s.proration
+	s.AlwaysInvoice()
+	return func() { s.proration = saved }
 }
 
 func (s *Subscription) guardIncomplete() error {

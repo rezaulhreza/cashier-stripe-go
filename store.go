@@ -75,20 +75,36 @@ type Store interface {
 	// the same Stripe ID is an error.
 	CreateSubscription(ctx context.Context, s *Subscription) error
 
-	// UpdateSubscription writes the status, price, quantity, trial end, end
-	// and update time of the row with the ID of s. It does not touch items.
-	UpdateSubscription(ctx context.Context, s *Subscription) error
+	// UpdateSubscription writes the columns in u.Fields and updated_at for the
+	// row with the ID of s. With u.Items, it also makes the stored items
+	// match s.Items in the same transaction: it updates or inserts each item
+	// by StripeID, sets its ID and SubscriptionID, and deletes the stored
+	// items that s.Items does not have. An item whose StripeID belongs to
+	// another subscription is an error.
+	UpdateSubscription(ctx context.Context, s *Subscription, u SubscriptionUpdate) error
 
 	// DeleteSubscription deletes the subscription with the given ID and its
 	// items.
 	DeleteSubscription(ctx context.Context, id int64) error
+}
 
-	// SaveSubscriptionItem updates the item with the same StripeID, or
-	// inserts it when there is none, and sets its ID. The subscription with
-	// item.SubscriptionID must exist.
-	SaveSubscriptionItem(ctx context.Context, item *SubscriptionItem) error
+// SubscriptionField names a state column of the subscriptions table that
+// [Store.UpdateSubscription] writes.
+type SubscriptionField int
 
-	// DeleteSubscriptionItemsExcept deletes the items of the subscription
-	// whose Stripe IDs are not in keep.
-	DeleteSubscriptionItemsExcept(ctx context.Context, subscriptionID int64, keep []string) error
+// The state columns.
+const (
+	FieldStripeStatus SubscriptionField = iota + 1 // stripe_status
+	FieldStripePrice                               // stripe_price
+	FieldQuantity                                  // quantity
+	FieldTrialEndsAt                               // trial_ends_at
+	FieldEndsAt                                    // ends_at
+)
+
+// SubscriptionUpdate says what [Store.UpdateSubscription] writes. Writing only
+// the changed columns keeps a concurrent change to another column.
+type SubscriptionUpdate struct {
+	Fields []SubscriptionField
+	// Items replaces the stored items with the subscription's Items.
+	Items bool
 }

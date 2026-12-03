@@ -354,11 +354,11 @@ func TestRejectsUnsafeSubscriptionIDs(t *testing.T) {
 func TestDetachedSubscription(t *testing.T) {
 	t.Parallel()
 	sub := singlePriceSubscription("active")
-	if err := sub.Cancel(context.Background(), nil); !errors.Is(err, cashier.ErrDetachedSubscription) {
-		t.Errorf("Cancel error = %v, want ErrDetachedSubscription", err)
+	if err := sub.Cancel(context.Background(), nil); !errors.Is(err, cashier.ErrDetached) {
+		t.Errorf("Cancel error = %v, want ErrDetached", err)
 	}
-	if err := sub.Items[0].UpdateQuantity(context.Background(), 2); !errors.Is(err, cashier.ErrDetachedSubscription) {
-		t.Errorf("item UpdateQuantity error = %v, want ErrDetachedSubscription", err)
+	if err := sub.Items[0].UpdateQuantity(context.Background(), 2); !errors.Is(err, cashier.ErrDetached) {
+		t.Errorf("item UpdateQuantity error = %v, want ErrDetached", err)
 	}
 }
 

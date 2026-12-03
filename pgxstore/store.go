@@ -60,7 +60,11 @@ type Config struct {
 	BillableKeyType string
 
 	// Location is the time zone of the timestamp columns, which hold no zone.
-	// The default is [time.UTC].
+	// The default is [time.UTC]. In a zone with daylight saving time, the
+	// columns cannot tell apart the two times of the hour that repeats when
+	// the clocks go back, so a scope query in that hour can select a row one
+	// hour early or late. Keep UTC unless the columns already hold local
+	// time.
 	Location *time.Location
 }
 
@@ -112,7 +116,7 @@ type Store struct {
 // queries holds the SQL text that depends on the configured names.
 type queries struct {
 	find, setStripeID, setPaymentMethod, setTrial, billables string
-	selectSubs, insertSub, updateSub                         string
+	selectSubs, insertSub                                    string
 	fk                                                       string
 }
 
@@ -147,8 +151,6 @@ func New(db DB, cfg Config) (*Store, error) {
 			insertSub: fmt.Sprintf(`insert into subscriptions (%s, type, stripe_id, stripe_status, stripe_price,
 	quantity, trial_ends_at, ends_at, created_at, updated_at)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`, fk),
-			updateSub: `update subscriptions set stripe_status = $1, stripe_price = $2, quantity = $3,
-	trial_ends_at = $4, ends_at = $5, updated_at = $6 where id = $7`,
 			fk: fk,
 		},
 	}, nil

@@ -227,50 +227,63 @@ func testSubscriptions(t *testing.T, store cashier.Store) {
 		}
 	})
 
-	t.Run("update writes the state columns", func(t *testing.T) {
+	t.Run("update writes only the named columns", func(t *testing.T) {
 		updated := now
 		single.StripeStatus = "past_due"
 		single.Quantity = ptr(int64(3))
 		single.EndsAt = ptr(now.Add(24 * time.Hour))
 		single.TrialEndsAt = nil
+		single.StripePrice = ptr("price_ignored")
 		single.UpdatedAt = &updated
-		if err := store.UpdateSubscription(ctx, single); err != nil {
+		err := store.UpdateSubscription(ctx, single, cashier.SubscriptionUpdate{Fields: []cashier.SubscriptionField{
+			cashier.FieldStripeStatus, cashier.FieldQuantity, cashier.FieldEndsAt, cashier.FieldTrialEndsAt,
+		}})
+		if err != nil {
 			t.Fatalf("update: %v", err)
 		}
+		single.StripePrice = ptr("price_a") // not named, so not written
 		wantSubscription(t, mustSubscription(t, store, "sub_single"), single)
-		wantSubscriptionNotFound(t, "update an unknown ID", store.UpdateSubscription(ctx, &cashier.Subscription{ID: 1 << 40}))
+		wantSubscriptionNotFound(t, "update an unknown ID", store.UpdateSubscription(ctx, &cashier.Subscription{ID: 1 << 40}, cashier.SubscriptionUpdate{}))
 	})
 
-	t.Run("save item updates by stripe id and inserts new items", func(t *testing.T) {
+	t.Run("update with items updates, inserts and deletes items", func(t *testing.T) {
 		item := single.Items[0]
-		item.Quantity = ptr(int64(3))
-		item.StripePrice = "price_a2"
 		firstID := item.ID
-		if err := store.SaveSubscriptionItem(ctx, item); err != nil {
-			t.Fatalf("save existing item: %v", err)
-		}
-		if item.ID != firstID {
-			t.Errorf("ID after update = %d, want %d", item.ID, firstID)
-		}
-		added := &cashier.SubscriptionItem{SubscriptionID: single.ID, StripeID: "si_d", StripeProduct: "prod_2", StripePrice: "price_d", CreatedAt: &created, UpdatedAt: &created}
-		if err := store.SaveSubscriptionItem(ctx, added); err != nil {
-			t.Fatalf("save new item: %v", err)
-		}
-		if added.ID == 0 {
-			t.Errorf("new item: ID not set")
-		}
+		item.Quantity = ptr(int64(4))
+		item.StripePrice = "price_a2"
+		added := &cashier.SubscriptionItem{StripeID: "si_d", StripeProduct: "prod_2", StripePrice: "price_d", CreatedAt: &created, UpdatedAt: &created}
 		single.Items = append(single.Items, added)
+		single.StripePrice, single.Quantity = nil, nil
+		err := store.UpdateSubscription(ctx, single, cashier.SubscriptionUpdate{
+			Fields: []cashier.SubscriptionField{cashier.FieldStripePrice, cashier.FieldQuantity}, Items: true,
+		})
+		if err != nil {
+			t.Fatalf("update with items: %v", err)
+		}
+		if item.ID != firstID || added.ID == 0 || added.SubscriptionID != single.ID {
+			t.Errorf("item IDs: kept %d (want %d), added %d with subscription %d", item.ID, firstID, added.ID, added.SubscriptionID)
+		}
 		wantSubscription(t, mustSubscription(t, store, "sub_single"), single)
-		orphan := &cashier.SubscriptionItem{SubscriptionID: 1 << 40, StripeID: "si_orphan", StripeProduct: "p", StripePrice: "p"}
-		wantSubscriptionNotFound(t, "save an item of an unknown subscription", store.SaveSubscriptionItem(ctx, orphan))
+
+		single.Items = single.Items[1:]
+		if err := store.UpdateSubscription(ctx, single, cashier.SubscriptionUpdate{Items: true}); err != nil {
+			t.Fatalf("update with one item removed: %v", err)
+		}
+		wantSubscription(t, mustSubscription(t, store, "sub_single"), single)
+		wantSubscription(t, mustSubscription(t, store, "sub_multiple"), multiple)
 	})
 
-	t.Run("delete items except keeps the listed items", func(t *testing.T) {
-		if err := store.DeleteSubscriptionItemsExcept(ctx, single.ID, []string{"si_d"}); err != nil {
-			t.Fatalf("delete items: %v", err)
+	t.Run("an item of another subscription is an error and changes nothing", func(t *testing.T) {
+		before := mustSubscription(t, store, "sub_single")
+		stolen := &cashier.SubscriptionItem{StripeID: "si_b", StripeProduct: "prod_1", StripePrice: "price_b", CreatedAt: &created, UpdatedAt: &created}
+		attempt := *single
+		attempt.StripeStatus = "canceled"
+		attempt.Items = append(slices.Clone(single.Items), stolen)
+		err := store.UpdateSubscription(ctx, &attempt, cashier.SubscriptionUpdate{Fields: []cashier.SubscriptionField{cashier.FieldStripeStatus}, Items: true})
+		if err == nil {
+			t.Fatal("update with an item of another subscription: no error")
 		}
-		single.Items = single.Items[1:]
-		wantSubscription(t, mustSubscription(t, store, "sub_single"), single)
+		wantSubscription(t, mustSubscription(t, store, "sub_single"), before)
 		wantSubscription(t, mustSubscription(t, store, "sub_multiple"), multiple)
 	})
 
@@ -282,11 +295,11 @@ func testSubscriptions(t *testing.T, store cashier.Store) {
 		if err != nil || len(got) != 0 {
 			t.Errorf("after delete: %d subscriptions, error %v; want none", len(got), err)
 		}
-		again := &cashier.SubscriptionItem{SubscriptionID: multiple.ID, StripeID: "si_d", StripeProduct: "prod_2", StripePrice: "price_d", CreatedAt: &created, UpdatedAt: &created}
-		if err := store.SaveSubscriptionItem(ctx, again); err != nil {
+		again := &cashier.SubscriptionItem{StripeID: "si_d", StripeProduct: "prod_2", StripePrice: "price_d", CreatedAt: &created, UpdatedAt: &created}
+		multiple.Items = append(multiple.Items, again)
+		if err := store.UpdateSubscription(ctx, multiple, cashier.SubscriptionUpdate{Items: true}); err != nil {
 			t.Errorf("reuse the Stripe ID of a deleted item: %v", err)
 		}
-		multiple.Items = append(multiple.Items, again)
 		wantSubscription(t, mustSubscription(t, store, "sub_multiple"), multiple)
 		wantSubscriptionNotFound(t, "delete an unknown ID", store.DeleteSubscription(ctx, single.ID))
 	})

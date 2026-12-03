@@ -115,3 +115,9 @@ func newTaxedClient(t *testing.T, serverURL string) *cashier.Cashier[*taxedUser]
 	t.Helper()
 	return cashiertest.NewCashier[*taxedUser](t, serverURL, storeWithKey1())
 }
+
+// cashierFor returns a second client on the same fake server and store.
+func cashierFor(t *testing.T, fake *fakeStripe, store *cashiertest.MemoryStore) *cashier.Cashier[*user] {
+	t.Helper()
+	return cashiertest.NewCashier[*user](t, fake.url(), store)
+}

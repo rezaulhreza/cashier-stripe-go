@@ -83,11 +83,17 @@ func (b *SubscriptionBuilder) MeteredPrice(price string) *SubscriptionBuilder {
 
 // PriceItem adds an item with all of its Stripe parameters, for example
 // "price_data" for a price that does not exist yet. A missing "quantity"
-// means 1. An item with a "price" replaces an earlier item with that price.
+// means 1; a nil "quantity" sends none, as a metered price needs. An item with a "price" replaces an earlier item with that price.
 func (b *SubscriptionBuilder) PriceItem(item Options) *SubscriptionBuilder {
 	item = mergeOptions(nil, item)
 	var quantity *int64
-	switch q := item["quantity"].(type) {
+	q, set := item["quantity"]
+	if set && q == nil {
+		// An explicit nil quantity, as for a metered price, sends none.
+		delete(item, "quantity")
+		return b.addItem(item, nil)
+	}
+	switch q := q.(type) {
 	case nil:
 		one := int64(1)
 		quantity = &one

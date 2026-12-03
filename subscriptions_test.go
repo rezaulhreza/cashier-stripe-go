@@ -44,7 +44,7 @@ func TestCustomerSubscriptionChecks(t *testing.T) {
 	sub, _ := cu.Subscription(ctx, "")
 	past := time.Now().Add(-time.Hour).Truncate(time.Second)
 	sub.EndsAt = &past
-	if err := store.UpdateSubscription(ctx, sub); err != nil {
+	if err := store.UpdateSubscription(ctx, sub, cashier.SubscriptionUpdate{Fields: []cashier.SubscriptionField{cashier.FieldEndsAt}}); err != nil {
 		t.Fatal(err)
 	}
 	got, err = cu.Subscribed(ctx, "")

@@ -17,10 +17,14 @@ type PaymentMethod struct {
 
 // UpdateDefaultPaymentMethod makes the payment method with the given ID the
 // customer's default for invoices and subscriptions. It attaches the payment
-// method to the customer first when it belongs to no customer or another one.
-// It stores the type and the last four digits in the model's pm_type and
-// pm_last_four columns. When the payment method is already the default, it
-// changes nothing.
+// method to the customer first when it belongs to no customer. It stores the
+// type and the last four digits in the model's pm_type and pm_last_four
+// columns. When the payment method is already the default, it changes nothing
+// at Stripe.
+//
+// When the store write fails after Stripe made the change, it returns the
+// payment method together with the store error; calling it again writes the
+// columns.
 //
 // It returns an error that wraps [ErrInvalidCustomer] when the model has no
 // Stripe ID, and one that wraps [ErrInvalidArgument], without a request, when
@@ -39,7 +43,12 @@ func (cu *Customer[M]) UpdateDefaultPaymentMethod(ctx context.Context, id string
 		return nil, err
 	}
 	if s := customer.InvoiceSettings; s != nil && s.DefaultPaymentMethod != nil && s.DefaultPaymentMethod.ID == pm.ID {
-		return &PaymentMethod{PaymentMethod: &pm}, nil
+		// A store write that failed before leaves the columns behind, so
+		// write them when they differ.
+		if cu.paymentMethodStored(&pm) {
+			return &PaymentMethod{PaymentMethod: &pm}, nil
+		}
+		return &PaymentMethod{PaymentMethod: &pm}, cu.storePaymentMethod(ctx, &pm)
 	}
 
 	if pm.Customer == nil || pm.Customer.ID != cu.StripeID() {
@@ -69,6 +78,21 @@ func (cu *Customer[M]) storePaymentMethod(ctx context.Context, pm *stripe.Paymen
 		f.PMType, f.PMLastFour = pmType, last4
 	}
 	return nil
+}
+
+// paymentMethodStored reports whether the model's columns already hold the
+// details of pm.
+func (cu *Customer[M]) paymentMethodStored(pm *stripe.PaymentMethod) bool {
+	f := cu.model.BillableFields()
+	if f == nil {
+		return false
+	}
+	pmType, last4 := paymentMethodDetails(pm)
+	return sameString(f.PMType, pmType) && sameString(f.PMLastFour, last4)
+}
+
+func sameString(a, b *string) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
 // paymentMethodDetails returns what the pm_type and pm_last_four columns hold

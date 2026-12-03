@@ -132,7 +132,7 @@ func (p *Payment) Refresh(ctx context.Context, expand ...string) error {
 // has no row for it.
 func (p *Payment) Customer(ctx context.Context) (*BillableRecord, error) {
 	if p.e == nil {
-		return nil, fmt.Errorf("%w: the payment was not returned by the library", ErrMissingConfig)
+		return nil, fmt.Errorf("%w: payment %s", ErrDetached, p.PaymentIntent.ID)
 	}
 	if p.PaymentIntent.Customer == nil || p.PaymentIntent.Customer.ID == "" {
 		return nil, fmt.Errorf("%w: payment %s has no customer", ErrBillableNotFound, p.PaymentIntent.ID)
@@ -155,7 +155,7 @@ func (p *Payment) post(ctx context.Context, action string, opts Options) error {
 
 func (p *Payment) path() (string, error) {
 	if p.e == nil {
-		return "", fmt.Errorf("%w: the payment was not returned by the library", ErrMissingConfig)
+		return "", fmt.Errorf("%w: payment %s", ErrDetached, p.PaymentIntent.ID)
 	}
 	segment, ok := pathSegment(p.PaymentIntent.ID)
 	if !ok {

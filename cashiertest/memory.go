@@ -173,20 +173,59 @@ func (s *MemoryStore) CreateSubscription(_ context.Context, sub *cashier.Subscri
 }
 
 // UpdateSubscription implements [cashier.Store].
-func (s *MemoryStore) UpdateSubscription(_ context.Context, sub *cashier.Subscription) error {
+func (s *MemoryStore) UpdateSubscription(_ context.Context, sub *cashier.Subscription, u cashier.SubscriptionUpdate) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.subIndex(sub.ID)
 	if i < 0 {
 		return fmt.Errorf("cashiertest: subscription %d: %w", sub.ID, cashier.ErrSubscriptionNotFound)
 	}
+	if u.Items {
+		// Check every item before changing anything, so an error leaves the
+		// store as it was.
+		for _, item := range sub.Items {
+			if j := s.itemIndex(item.StripeID); j >= 0 && s.items[j].SubscriptionID != sub.ID {
+				return fmt.Errorf("cashiertest: subscription item %s belongs to another subscription", item.StripeID)
+			}
+		}
+	}
 	row := s.subs[i]
-	row.StripeStatus = sub.StripeStatus
-	row.StripePrice = cloneString(sub.StripePrice)
-	row.Quantity = cloneInt(sub.Quantity)
-	row.TrialEndsAt = cloneTime(sub.TrialEndsAt)
-	row.EndsAt = cloneTime(sub.EndsAt)
+	for _, f := range u.Fields {
+		switch f {
+		case cashier.FieldStripeStatus:
+			row.StripeStatus = sub.StripeStatus
+		case cashier.FieldStripePrice:
+			row.StripePrice = cloneString(sub.StripePrice)
+		case cashier.FieldQuantity:
+			row.Quantity = cloneInt(sub.Quantity)
+		case cashier.FieldTrialEndsAt:
+			row.TrialEndsAt = cloneTime(sub.TrialEndsAt)
+		case cashier.FieldEndsAt:
+			row.EndsAt = cloneTime(sub.EndsAt)
+		}
+	}
 	row.UpdatedAt = cloneTime(sub.UpdatedAt)
+	if !u.Items {
+		return nil
+	}
+	keep := make([]string, 0, len(sub.Items))
+	for _, item := range sub.Items {
+		item.SubscriptionID = sub.ID
+		keep = append(keep, item.StripeID)
+		if j := s.itemIndex(item.StripeID); j >= 0 {
+			item.ID = s.items[j].ID
+			created := s.items[j].CreatedAt
+			s.items[j] = cloneItem(item)
+			s.items[j].CreatedAt = created
+			continue
+		}
+		s.itemSeq++
+		item.ID = s.itemSeq
+		s.items = append(s.items, cloneItem(item))
+	}
+	s.items = slices.DeleteFunc(s.items, func(item *cashier.SubscriptionItem) bool {
+		return item.SubscriptionID == sub.ID && !slices.Contains(keep, item.StripeID)
+	})
 	return nil
 }
 
@@ -200,43 +239,6 @@ func (s *MemoryStore) DeleteSubscription(_ context.Context, id int64) error {
 	}
 	s.subs = slices.Delete(s.subs, i, i+1)
 	s.items = slices.DeleteFunc(s.items, func(item *cashier.SubscriptionItem) bool { return item.SubscriptionID == id })
-	return nil
-}
-
-// SaveSubscriptionItem implements [cashier.Store].
-func (s *MemoryStore) SaveSubscriptionItem(_ context.Context, item *cashier.SubscriptionItem) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.subIndex(item.SubscriptionID) < 0 {
-		return fmt.Errorf("cashiertest: subscription %d: %w", item.SubscriptionID, cashier.ErrSubscriptionNotFound)
-	}
-	if i := s.itemIndex(item.StripeID); i >= 0 {
-		row := s.items[i]
-		item.ID = row.ID
-		if row.SubscriptionID != item.SubscriptionID {
-			return fmt.Errorf("cashiertest: subscription item %s belongs to another subscription", item.StripeID)
-		}
-		created := row.CreatedAt
-		s.items[i] = cloneItem(item)
-		s.items[i].CreatedAt = created
-		return nil
-	}
-	s.itemSeq++
-	item.ID = s.itemSeq
-	s.items = append(s.items, cloneItem(item))
-	return nil
-}
-
-// DeleteSubscriptionItemsExcept implements [cashier.Store].
-func (s *MemoryStore) DeleteSubscriptionItemsExcept(_ context.Context, subscriptionID int64, keep []string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.subIndex(subscriptionID) < 0 {
-		return fmt.Errorf("cashiertest: subscription %d: %w", subscriptionID, cashier.ErrSubscriptionNotFound)
-	}
-	s.items = slices.DeleteFunc(s.items, func(item *cashier.SubscriptionItem) bool {
-		return item.SubscriptionID == subscriptionID && !slices.Contains(keep, item.StripeID)
-	})
 	return nil
 }
 

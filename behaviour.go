@@ -71,8 +71,8 @@ func (b *SubscriptionBuilder) SetProrationBehavior(behavior string) *Subscriptio
 	return b
 }
 
-// ProrateBehavior returns the proration behaviour that the next change uses.
-func (b *SubscriptionBuilder) ProrateBehavior() string { return b.prorationBehavior() }
+// ProrationBehavior returns the proration behaviour that the next change uses.
+func (b *SubscriptionBuilder) ProrationBehavior() string { return b.prorationBehavior() }
 
 // DefaultIncomplete leaves the subscription incomplete when a payment needs the
 // customer's action. This is the default.
@@ -144,8 +144,8 @@ func (s *Subscription) SetProrationBehavior(behavior string) *Subscription {
 	return s
 }
 
-// ProrateBehavior returns the proration behaviour that the next change uses.
-func (s *Subscription) ProrateBehavior() string { return s.prorationBehavior() }
+// ProrationBehavior returns the proration behaviour that the next change uses.
+func (s *Subscription) ProrationBehavior() string { return s.prorationBehavior() }
 
 // DefaultIncomplete leaves the subscription incomplete when a payment needs the
 // customer's action. This is the default.
@@ -220,11 +220,12 @@ func (i *SubscriptionItem) SetProrationBehavior(behavior string) *SubscriptionIt
 	return i
 }
 
-// ProrateBehavior returns the proration behaviour that the next change uses.
-func (i *SubscriptionItem) ProrateBehavior() string { return i.prorationBehavior() }
+// ProrationBehavior returns the proration behaviour that the next change uses.
+func (i *SubscriptionItem) ProrationBehavior() string { return i.prorationBehavior() }
 
-// DefaultIncomplete leaves the item incomplete when a payment needs the
-// customer's action. This is the default.
+// DefaultIncomplete keeps the item's change when its payment needs the
+// customer's action, and the subscription waits for the payment. This is the
+// default.
 func (i *SubscriptionItem) DefaultIncomplete() *SubscriptionItem {
 	i.payment = PaymentDefaultIncomplete
 	return i
