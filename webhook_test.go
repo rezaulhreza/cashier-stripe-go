@@ -19,7 +19,7 @@ import (
 	"github.com/stripe/stripe-go/v87/webhook"
 )
 
-const testWebhookSecret = "whsec_test_secret"
+const testWebhookSecret = "whsec_test_secret" //nolint:gosec // a fixed test secret, not a credential
 
 // eventPayload returns the JSON body of a Stripe event of typ with object as
 // data.object. The API version is an old one, which the handler accepts.
