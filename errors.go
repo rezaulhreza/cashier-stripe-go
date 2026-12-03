@@ -66,6 +66,16 @@ var (
 	// not cancelled with time left before it ends.
 	ErrNotOnGracePeriod = errors.New("cashier: subscription is not on its grace period")
 
+	// ErrInvalidSignature reports a webhook whose Stripe-Signature header is
+	// missing, malformed, signed with another secret, or older than
+	// Config.WebhookTolerance. The webhook changes nothing.
+	ErrInvalidSignature = errors.New("cashier: invalid webhook signature")
+
+	// ErrInvalidWebhookPayload reports a correctly signed webhook body that
+	// is not a Stripe event: not JSON, or without a type. The webhook
+	// changes nothing.
+	ErrInvalidWebhookPayload = errors.New("cashier: invalid webhook payload")
+
 	// ErrIncompletePayment reports a payment that needs more from the
 	// customer: a new payment method, an extra step such as 3D Secure, or a
 	// confirmation. The error is an [*IncompletePaymentError], which holds

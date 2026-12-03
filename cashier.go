@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rezaulhreza/cashier-stripe-go/internal/form"
@@ -20,8 +21,8 @@ const (
 // Cashier is the billing client. Build one at start-up with [New] and share
 // it. The type parameter M is your billable model, for example *app.User.
 //
-// A Cashier does not change after [New] returns and is safe for concurrent use,
-// provided its [Store] is.
+// A Cashier is safe for concurrent use, provided its [Store] is. Only
+// [Cashier.OnWebhook] changes it after [New] returns.
 type Cashier[M BillableModel] struct {
 	*engine
 	client *stripe.Client
@@ -33,16 +34,20 @@ type engine struct {
 	cfg      Config
 	store    Store
 	backends *stripe.Backends
+
+	webhookMu       sync.RWMutex
+	webhookHandlers map[string][]WebhookHandlerFunc
 }
 
 // New builds a Cashier from cfg and store. It applies the defaults that
 // [Config] lists to a copy of cfg and leaves cfg unchanged.
 //
 // New returns an error that wraps [ErrMissingConfig] when cfg.Secret is empty
-// or only white space, store is nil, or cfg.Backends is set without an API
-// backend. It stores the secret without leading or trailing white space, so a
-// trailing newline from a file or an environment variable cannot reach the
-// request headers. It makes no network call.
+// or only white space, store is nil, cfg.WebhookTolerance is negative, or
+// cfg.Backends is set without an API backend. It stores both secrets without
+// leading or trailing white space, so a trailing newline from a file or an
+// environment variable cannot reach the request headers or the signature
+// check. It makes no network call.
 func New[M BillableModel](cfg Config, store Store) (*Cashier[M], error) {
 	cfg.Secret = strings.TrimSpace(cfg.Secret)
 	if cfg.Secret == "" {
@@ -51,6 +56,10 @@ func New[M BillableModel](cfg Config, store Store) (*Cashier[M], error) {
 	if store == nil {
 		return nil, fmt.Errorf("%w: store is nil", ErrMissingConfig)
 	}
+	if cfg.WebhookTolerance < 0 {
+		return nil, fmt.Errorf("%w: WebhookTolerance is negative", ErrMissingConfig)
+	}
+	cfg.WebhookSecret = strings.TrimSpace(cfg.WebhookSecret)
 
 	if cfg.Path == "" {
 		cfg.Path = defaultPath

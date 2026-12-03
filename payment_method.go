@@ -140,3 +140,26 @@ func paymentMethodPath(id string) (string, error) {
 	}
 	return "/v1/payment_methods/" + segment, nil
 }
+
+// UpdateDefaultPaymentMethodFromStripe reads the customer's default payment
+// method from Stripe and stores its type and last four digits in the model's
+// pm_type and pm_last_four columns. A legacy default source counts when there
+// is no default payment method; with neither, both columns are cleared. Call
+// it after you change payment methods outside the library. Webhook handling
+// calls it for you when the customer changes in Stripe.
+//
+// It returns an error that wraps [ErrInvalidCustomer] when the model has no
+// Stripe ID.
+func (cu *Customer[M]) UpdateDefaultPaymentMethodFromStripe(ctx context.Context) error {
+	if _, err := cu.customerPath(); err != nil {
+		return err
+	}
+	pmType, last4, err := cu.c.syncDefaultPaymentMethod(ctx, cu.model.BillableKey(), cu.StripeID())
+	if err != nil {
+		return err
+	}
+	if f := cu.model.BillableFields(); f != nil {
+		f.PMType, f.PMLastFour = pmType, last4
+	}
+	return nil
+}

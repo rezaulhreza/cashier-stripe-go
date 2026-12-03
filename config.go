@@ -1,6 +1,7 @@
 package cashier
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"math"
@@ -65,6 +66,18 @@ type Config struct {
 	// FormatCurrency formats an amount in the smallest currency unit for
 	// display. When nil, the library's default formatting is used.
 	FormatCurrency func(amount int64, currency, locale string) string `json:"-"`
+
+	// Dispatch receives the events that webhook handling raises:
+	// [WebhookReceived], [WebhookHandled] and [PaymentActionRequired]. It runs
+	// in the request that delivers the webhook, and an error from it fails
+	// that webhook, so Stripe sends it again later. When nil, no events are
+	// raised and the "payment action required" lookups are skipped.
+	Dispatch func(ctx context.Context, event any) error `json:"-"`
+
+	// Logger receives the errors that [Cashier.WebhookHandler] cannot return
+	// to a caller. When nil, the handler logs nothing. The rest of the
+	// library returns errors and never logs.
+	Logger *slog.Logger `json:"-"`
 
 	// Backends routes Stripe API calls. When nil, calls go to Stripe's live
 	// API. Set it to point the client at a test server. It usually comes from
@@ -146,6 +159,8 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("KeepIncompleteSubscriptionsActive", v.KeepIncompleteSubscriptionsActive),
 		slog.Bool("CalculateTaxes", v.CalculateTaxes),
 		slog.Bool("FormatCurrency", v.FormatCurrency),
+		slog.Bool("Dispatch", v.Dispatch),
+		slog.Bool("Logger", v.Logger),
 		slog.Bool("Backends", v.Backends),
 	)
 }
@@ -160,7 +175,8 @@ type configView struct {
 	KeepPastDueSubscriptionsActive    bool
 	KeepIncompleteSubscriptionsActive bool
 	CalculateTaxes                    bool
-	FormatCurrency, Backends          bool
+	FormatCurrency, Dispatch, Logger  bool
+	Backends                          bool
 }
 
 func (c Config) view() configView {
@@ -177,6 +193,8 @@ func (c Config) view() configView {
 		KeepIncompleteSubscriptionsActive: c.KeepIncompleteSubscriptionsActive,
 		CalculateTaxes:                    c.CalculateTaxes,
 		FormatCurrency:                    c.FormatCurrency != nil,
+		Dispatch:                          c.Dispatch != nil,
+		Logger:                            c.Logger != nil,
 		Backends:                          c.Backends != nil,
 	}
 }
