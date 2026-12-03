@@ -16,6 +16,11 @@ var (
 	// a *stripe.Error and do not wrap this error.
 	ErrInvalidCustomer = errors.New("cashier: invalid customer")
 
+	// ErrInvalidTaxID reports a tax ID that is empty, only white space, "." or
+	// "..", which cannot name one tax ID in a request path. The call makes no
+	// request.
+	ErrInvalidTaxID = errors.New("cashier: invalid tax ID")
+
 	// ErrCustomerAlreadyCreated reports an attempt to create a Stripe customer
 	// for a billable that already has one.
 	ErrCustomerAlreadyCreated = errors.New("cashier: customer already created")
