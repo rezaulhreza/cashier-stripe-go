@@ -84,32 +84,45 @@ func webhookClient(t *testing.T, edit func(*cashier.Config)) (*cashier.Cashier[*
 func TestWebhookSignature(t *testing.T) {
 	t.Parallel()
 	body := eventPayload(t, "charge.succeeded", map[string]any{"id": "ch_1"})
-	now := time.Now()
+	// The client's clock is fixed at signedAt plus age, so the checks do not
+	// depend on the real time or on how long the test runs.
+	signedAt := time.Unix(1_800_000_000, 0)
+	signed := signAt(body, testWebhookSecret, signedAt)
 
 	tests := []struct {
 		name      string
 		tolerance time.Duration
+		age       time.Duration
 		header    string
 		wantErr   error
 	}{
-		{name: "secret matches", header: signAt(body, testWebhookSecret, now)},
-		{name: "inside the default tolerance", header: signAt(body, testWebhookSecret, now.Add(-299*time.Second))},
-		{name: "older than the default tolerance", header: signAt(body, testWebhookSecret, now.Add(-301*time.Second)), wantErr: cashier.ErrInvalidSignature},
-		{name: "inside a custom tolerance", tolerance: time.Hour, header: signAt(body, testWebhookSecret, now.Add(-59*time.Minute))},
-		{name: "older than a custom tolerance", tolerance: 10 * time.Second, header: signAt(body, testWebhookSecret, now.Add(-11*time.Second)), wantErr: cashier.ErrInvalidSignature},
+		{name: "secret matches", header: signed},
+		{name: "at the default tolerance", age: 300 * time.Second, header: signed},
+		{name: "just past the default tolerance", age: 300*time.Second + time.Nanosecond, header: signed, wantErr: webhook.ErrTooOld},
+		{name: "older than the default tolerance", age: 301 * time.Second, header: signed, wantErr: webhook.ErrTooOld},
+		{name: "at a custom tolerance", tolerance: time.Hour, age: time.Hour, header: signed},
+		{name: "past a custom tolerance", tolerance: 10 * time.Second, age: 11 * time.Second, header: signed, wantErr: webhook.ErrTooOld},
+		{name: "signed in the future", age: -time.Hour, header: signed},
 		{name: "invalid timestamp", header: "t=invalid,v1=" + strings.Repeat("a", 64), wantErr: cashier.ErrInvalidSignature},
-		{name: "other secret", header: signAt(body, "whsec_other", now), wantErr: cashier.ErrInvalidSignature},
+		{name: "other secret", header: signAt(body, "whsec_other", signedAt), wantErr: cashier.ErrInvalidSignature},
 		{name: "missing header", header: "", wantErr: cashier.ErrInvalidSignature},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			c, rec := webhookClient(t, func(cfg *cashier.Config) { cfg.WebhookTolerance = tt.tolerance })
+			cashier.SetClock(c, func() time.Time { return signedAt.Add(tt.age) })
 			err := c.HandleWebhook(t.Context(), body, tt.header)
-			if !errors.Is(err, tt.wantErr) || (tt.wantErr == nil && err != nil) {
-				t.Fatalf("HandleWebhook = %v, want %v", err, tt.wantErr)
+			if tt.wantErr == nil {
+				if err != nil {
+					t.Fatalf("HandleWebhook = %v, want nil", err)
+				}
+				return
 			}
-			if tt.wantErr != nil && len(rec.all()) != 0 {
+			if !errors.Is(err, tt.wantErr) || !errors.Is(err, cashier.ErrInvalidSignature) {
+				t.Fatalf("HandleWebhook = %v, want %v and ErrInvalidSignature", err, tt.wantErr)
+			}
+			if len(rec.all()) != 0 {
 				t.Fatalf("a rejected webhook dispatched %v", rec.all())
 			}
 		})

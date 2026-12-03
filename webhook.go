@@ -8,7 +8,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/stripe/stripe-go/v87"
 	"github.com/stripe/stripe-go/v87/webhook"
@@ -44,7 +46,7 @@ func (c *Cashier[M]) OnWebhook(eventType string, h WebhookHandlerFunc) {
 // header.
 //
 // It checks the signature with Config.WebhookSecret and rejects a timestamp
-// older than Config.WebhookTolerance. Events from an endpoint on an older
+// more than Config.WebhookTolerance in the past. Events from an endpoint on an older
 // Stripe API version are accepted. It then dispatches [WebhookReceived],
 // runs the library's handler and the handlers added with
 // [Cashier.OnWebhook] for the event's type, and dispatches [WebhookHandled].
@@ -97,8 +99,18 @@ func (e *engine) verifyWebhook(payload []byte, signature string) (*stripe.Event,
 	if e.cfg.WebhookSecret == "" {
 		return nil, fmt.Errorf("%w: WebhookSecret is blank", ErrMissingConfig)
 	}
-	if err := webhook.ValidatePayloadWithTolerance(payload, signature, e.cfg.WebhookSecret, e.cfg.WebhookTolerance); err != nil {
+	if err := webhook.ValidatePayloadIgnoringTolerance(payload, signature, e.cfg.WebhookSecret); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSignature, err)
+	}
+	// The signature is valid, so the header has a whole-second timestamp.
+	// The age check is done here, against the engine's clock, so that tests
+	// can fix the time.
+	signedAt, ok := signatureTimestamp(signature)
+	if !ok {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSignature, webhook.ErrInvalidHeader)
+	}
+	if e.clock().Sub(signedAt) > e.cfg.WebhookTolerance {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSignature, webhook.ErrTooOld)
 	}
 	var event stripe.Event
 	if err := json.Unmarshal(payload, &event); err != nil {
@@ -108,6 +120,29 @@ func (e *engine) verifyWebhook(payload []byte, signature string) (*stripe.Event,
 		return nil, fmt.Errorf("%w: the event has no type", ErrInvalidWebhookPayload)
 	}
 	return &event, nil
+}
+
+// signatureTimestamp returns the time in the t= part of a Stripe-Signature
+// header.
+func signatureTimestamp(header string) (time.Time, bool) {
+	for part := range strings.SplitSeq(header, ",") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(part), "t="); ok {
+			sec, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return time.Time{}, false
+			}
+			return time.Unix(sec, 0), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// clock returns the current time, from the test clock when one is set.
+func (e *engine) clock() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
 }
 
 // dispatch passes event to Config.Dispatch, when it is set.

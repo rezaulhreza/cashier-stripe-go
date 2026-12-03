@@ -37,6 +37,9 @@ type engine struct {
 
 	webhookMu       sync.RWMutex
 	webhookHandlers map[string][]WebhookHandlerFunc
+
+	// now replaces time.Now in the webhook age check; tests set it.
+	now func() time.Time
 }
 
 // New builds a Cashier from cfg and store. It applies the defaults that
