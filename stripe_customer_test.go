@@ -84,8 +84,8 @@ func TestCheckStripeTestKey(t *testing.T) {
 // newStripeClient returns a client for the Stripe test account, backed by a
 // MemoryStore that holds a row for u. It skips the test when STRIPE_SECRET is
 // not set and stops it when the key is not a test-mode key. It deletes u's
-// Stripe customer when the test ends.
-func newStripeClient(t *testing.T, u *stripeUser) *cashier.Cashier[*stripeUser] {
+// Stripe customer when the test ends. Each edit changes the config first.
+func newStripeClient(t *testing.T, u *stripeUser, edits ...func(*cashier.Config)) *cashier.Cashier[*stripeUser] {
 	t.Helper()
 	skip, err := checkStripeTestKey(os.Getenv("STRIPE_SECRET"))
 	if err != nil {
@@ -97,6 +97,9 @@ func newStripeClient(t *testing.T, u *stripeUser) *cashier.Cashier[*stripeUser] 
 	cfg, err := cashier.ConfigFromEnv()
 	if err != nil {
 		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	for _, edit := range edits {
+		edit(&cfg)
 	}
 
 	store := cashiertest.NewMemoryStore()
