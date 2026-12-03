@@ -26,3 +26,16 @@ func NewCashier[M cashier.BillableModel](t testing.TB, serverURL string, store c
 	}
 	return c
 }
+
+// New builds a [cashier.Cashier] that sends every Stripe request to a new
+// [FakeStripe], and returns both. The client uses the secret "sk_test_fake". It
+// stops the test with t.Fatal if the client cannot be built.
+func New[M cashier.BillableModel](t testing.TB, store cashier.Store) (*cashier.Cashier[M], *FakeStripe) {
+	t.Helper()
+	fake := NewFakeStripe()
+	c, err := cashier.New[M](cashier.Config{Secret: "sk_test_fake", Backends: fake.Backends()}, store)
+	if err != nil {
+		t.Fatalf("cashiertest: build client: %v", err)
+	}
+	return c, fake
+}

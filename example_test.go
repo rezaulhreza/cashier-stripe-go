@@ -20,22 +20,33 @@ func (u *User) BillableKey() any    { return u.ID }
 func (u *User) StripeEmail() string { return u.Email }
 
 func ExampleCashier_For() {
-	// Pass your own Store implementation in production. The memory store is
-	// for tests.
-	c, err := cashier.New[*User](cashier.Config{Secret: "sk_test_123"}, cashiertest.NewMemoryStore())
+	// The fake and the memory store keep this example off the network. In
+	// production, drop Backends and pass a store such as one from pgxstore.New.
+	store := cashiertest.NewMemoryStore()
+	store.AddBillable(int64(1))
+	c, err := cashier.New[*User](cashier.Config{
+		Secret:   "sk_test_123",
+		Backends: cashiertest.NewFakeStripe().Backends(),
+	}, store)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
 
-	// createCustomer is never called here: it sends a request to Stripe.
-	createCustomer := func(ctx context.Context, u *User) error {
-		customer, err := c.For(u).CreateAsStripeCustomer(ctx, nil)
-		if err != nil {
-			return err
-		}
-		fmt.Println(customer.ID)
-		return nil
+	user := &User{ID: 1, Email: "ada@example.com"}
+	customer, err := c.For(user).CreateAsStripeCustomer(context.Background(), nil)
+	if err != nil {
+		fmt.Println(err)
+		return
 	}
-	_ = createCustomer
+	fmt.Println(customer.ID)
+	// Output: cus_fake_1
+}
+
+func ExampleFormatAmount() {
+	fmt.Println(cashier.FormatAmount(123456, "usd", "en"))
+	fmt.Println(cashier.FormatAmount(1000, "usd", "en", cashier.WithMinFractionDigits(0)))
+	// Output:
+	// $1,234.56
+	// $10
 }

@@ -1,0 +1,478 @@
+package cashiertest
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/stripe/stripe-go/v87"
+)
+
+// ErrUnsupportedRequest reports a request that [FakeStripe] does not answer:
+// an endpoint that it does not implement, or a call that does not go through
+// CallRaw. The error text names the HTTP method and the path.
+var ErrUnsupportedRequest = errors.New("cashiertest: unsupported request")
+
+// Request is one call that a [FakeStripe] received. Params holds the decoded
+// request parameters, with nested keys as Stripe reads them, such as
+// "metadata[plan]". It holds plain data and is not safe for concurrent writes;
+// [FakeStripe.Requests] returns copies.
+type Request struct {
+	Method, Path string
+	Params       url.Values
+}
+
+// FakeStripe is an in-process Stripe API for tests. Pass the result of
+// [FakeStripe.Backends] as Config.Backends, or build the client with [New], and
+// your tests never call Stripe. It keeps its objects in memory and is safe for
+// concurrent use.
+//
+// The fake answers only the endpoints that the library's customer, billing
+// portal and tax ID methods use: customers, the billing portal session and a
+// customer's tax IDs. Any other request returns [ErrUnsupportedRequest].
+// Customer IDs are cus_fake_1, cus_fake_2 and so on; tax IDs are txi_fake_<n>.
+//
+// A customer stores these parameters: name, email, phone, description, address,
+// metadata, preferred_locales and tax_exempt. The fake records every other
+// parameter in [FakeStripe.Requests] but does not store it. Objects hold only
+// the fields that the request set, plus id, object, created and livemode. A
+// customer's tax IDs list newest first. A tax ID gets a country only when its
+// type is eu_vat.
+type FakeStripe struct {
+	mu          sync.Mutex
+	customers   map[string]map[string]any
+	taxIDs      map[string][]map[string]any
+	customerSeq int
+	taxIDSeq    int
+	sessionSeq  int
+	requests    []Request
+}
+
+var _ stripe.Backend = (*FakeStripe)(nil)
+
+// NewFakeStripe returns a fake with no objects.
+func NewFakeStripe() *FakeStripe {
+	return &FakeStripe{
+		customers: make(map[string]map[string]any),
+		taxIDs:    make(map[string][]map[string]any),
+	}
+}
+
+// Backends returns stripe-go backends for Config.Backends. The API backend is
+// the fake. The Connect, Uploads and MeterEvents backends return
+// [ErrUnsupportedRequest] for every call.
+func (f *FakeStripe) Backends() *stripe.Backends {
+	other := unsupportedBackend{}
+	return &stripe.Backends{API: f, Connect: other, Uploads: other, MeterEvents: other}
+}
+
+// Requests returns every call that the fake received, in arrival order. The
+// result is a copy.
+func (f *FakeStripe) Requests() []Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]Request, len(f.requests))
+	for i, r := range f.requests {
+		out[i] = Request{Method: r.Method, Path: r.Path, Params: cloneValues(r.Params)}
+	}
+	return out
+}
+
+// Customer returns a copy of the customer with the given ID, and false when
+// the fake has no such customer.
+func (f *FakeStripe) Customer(id string) (*stripe.Customer, bool) {
+	f.mu.Lock()
+	obj, ok := f.customers[id]
+	var data []byte
+	var err error
+	if ok {
+		data, err = json.Marshal(obj)
+	}
+	f.mu.Unlock()
+	if !ok || err != nil {
+		return nil, false
+	}
+	var c stripe.Customer
+	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, false
+	}
+	return &c, true
+}
+
+// Call returns [ErrUnsupportedRequest]. The fake answers requests that arrive
+// through CallRaw, as the library sends them.
+func (f *FakeStripe) Call(method, path, _ string, _ stripe.ParamsContainer, _ stripe.LastResponseSetter) error {
+	return unsupported(method, path)
+}
+
+// CallStreaming returns [ErrUnsupportedRequest].
+func (f *FakeStripe) CallStreaming(method, path, _ string, _ stripe.ParamsContainer, _ stripe.StreamingLastResponseSetter) error {
+	return unsupported(method, path)
+}
+
+// CallMultipart returns [ErrUnsupportedRequest].
+func (f *FakeStripe) CallMultipart(method, path, _, _ string, _ *bytes.Buffer, _ *stripe.Params, _ stripe.LastResponseSetter) error {
+	return unsupported(method, path)
+}
+
+// SetMaxNetworkRetries does nothing, because the fake never retries.
+func (f *FakeStripe) SetMaxNetworkRetries(int64) {}
+
+// CallRaw answers one request. body holds the form-encoded parameters for
+// every method. It returns the error of a context that is already done, before
+// it records or answers the request.
+func (f *FakeStripe) CallRaw(method, path, _ string, body []byte, sp *stripe.Params, v stripe.LastResponseSetter) error {
+	if sp != nil && sp.Context != nil {
+		if err := sp.Context.Err(); err != nil {
+			return err
+		}
+	}
+	params, err := url.ParseQuery(string(body))
+
+	f.mu.Lock()
+	f.requests = append(f.requests, Request{Method: method, Path: path, Params: cloneValues(params)})
+	var data []byte
+	if err != nil {
+		err = apiError(http.StatusBadRequest, stripe.ErrorTypeInvalidRequest, "", "The request body is not valid form data.")
+	} else if out, rerr := f.route(method, path, nested(params)); rerr != nil {
+		err = rerr
+	} else {
+		data, err = json.Marshal(out)
+	}
+	f.mu.Unlock()
+
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("cashiertest: decode the response to %s %s: %w", method, path, err)
+	}
+	return nil
+}
+
+// route dispatches one request. The caller holds f.mu.
+func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
+	seg, ok := segments(path)
+	if !ok || len(seg) < 2 || seg[0] != "v1" {
+		return nil, unsupported(method, path)
+	}
+	switch {
+	case method == http.MethodPost && len(seg) == 2 && seg[1] == "customers":
+		return f.createCustomer(p), nil
+	case seg[1] == "customers" && len(seg) == 3 && method == http.MethodGet:
+		return f.customer(seg[2])
+	case seg[1] == "customers" && len(seg) == 3 && method == http.MethodPost:
+		return f.updateCustomer(seg[2], p)
+	case seg[1] == "customers" && len(seg) == 4 && seg[3] == "tax_ids" && method == http.MethodPost:
+		return f.createTaxID(seg[2], p)
+	case seg[1] == "customers" && len(seg) == 4 && seg[3] == "tax_ids" && method == http.MethodGet:
+		return f.listTaxIDs(seg[2])
+	case seg[1] == "customers" && len(seg) == 5 && seg[3] == "tax_ids" && method == http.MethodGet:
+		return f.taxID(seg[2], seg[4])
+	case seg[1] == "customers" && len(seg) == 5 && seg[3] == "tax_ids" && method == http.MethodDelete:
+		return f.deleteTaxID(seg[2], seg[4])
+	case seg[1] == "billing_portal" && len(seg) == 3 && seg[2] == "sessions" && method == http.MethodPost:
+		return f.createPortalSession(p)
+	}
+	return nil, unsupported(method, path)
+}
+
+func (f *FakeStripe) createCustomer(p map[string]any) any {
+	f.customerSeq++
+	c := map[string]any{
+		"id":         fmt.Sprintf("cus_fake_%d", f.customerSeq),
+		"object":     "customer",
+		"created":    time.Now().Unix(),
+		"livemode":   false,
+		"tax_exempt": "none",
+	}
+	applyCustomer(c, p)
+	f.customers[c["id"].(string)] = c
+	return c
+}
+
+func (f *FakeStripe) customer(id string) (map[string]any, error) {
+	c, ok := f.customers[id]
+	if !ok {
+		return nil, notFound("customer", id)
+	}
+	return c, nil
+}
+
+func (f *FakeStripe) updateCustomer(id string, p map[string]any) (any, error) {
+	c, err := f.customer(id)
+	if err != nil {
+		return nil, err
+	}
+	applyCustomer(c, p)
+	return c, nil
+}
+
+// createTaxID stores a tax ID at the front of the customer's list. Like Stripe,
+// it requires type and value, and it derives the country only for eu_vat.
+func (f *FakeStripe) createTaxID(customerID string, p map[string]any) (any, error) {
+	if _, err := f.customer(customerID); err != nil {
+		return nil, err
+	}
+	typ, _ := p["type"].(string)
+	value, _ := p["value"].(string)
+	switch {
+	case typ == "":
+		return nil, missingParam("type")
+	case value == "":
+		return nil, missingParam("value")
+	}
+	f.taxIDSeq++
+	t := map[string]any{
+		"id":       fmt.Sprintf("txi_fake_%d", f.taxIDSeq),
+		"object":   "tax_id",
+		"created":  time.Now().Unix(),
+		"customer": customerID,
+		"livemode": false,
+		"type":     typ,
+		"value":    value,
+	}
+	if typ == "eu_vat" && len(value) >= 2 {
+		t["country"] = value[:2]
+	}
+	f.taxIDs[customerID] = slices.Insert(f.taxIDs[customerID], 0, t)
+	return t, nil
+}
+
+func (f *FakeStripe) listTaxIDs(customerID string) (any, error) {
+	if _, err := f.customer(customerID); err != nil {
+		return nil, err
+	}
+	data := f.taxIDs[customerID]
+	if data == nil {
+		data = []map[string]any{}
+	}
+	return map[string]any{"object": "list", "data": data, "has_more": false}, nil
+}
+
+func (f *FakeStripe) taxID(customerID, id string) (any, error) {
+	if _, err := f.customer(customerID); err != nil {
+		return nil, err
+	}
+	for _, t := range f.taxIDs[customerID] {
+		if t["id"] == id {
+			return t, nil
+		}
+	}
+	return nil, notFound("tax ID", id)
+}
+
+func (f *FakeStripe) deleteTaxID(customerID, id string) (any, error) {
+	if _, err := f.customer(customerID); err != nil {
+		return nil, err
+	}
+	ids := f.taxIDs[customerID]
+	for i, t := range ids {
+		if t["id"] == id {
+			f.taxIDs[customerID] = slices.Delete(ids, i, i+1)
+			return map[string]any{"id": id, "object": "tax_id", "deleted": true}, nil
+		}
+	}
+	return nil, notFound("tax ID", id)
+}
+
+func (f *FakeStripe) createPortalSession(p map[string]any) (any, error) {
+	customerID, _ := p["customer"].(string)
+	if customerID == "" {
+		return nil, missingParam("customer")
+	}
+	if _, err := f.customer(customerID); err != nil {
+		return nil, err
+	}
+	f.sessionSeq++
+	s := map[string]any{
+		"id":       fmt.Sprintf("bps_fake_%d", f.sessionSeq),
+		"object":   "billing_portal.session",
+		"created":  time.Now().Unix(),
+		"customer": customerID,
+		"livemode": false,
+		"url":      fmt.Sprintf("https://billing.stripe.com/p/session/fake_%d", f.sessionSeq),
+	}
+	if returnURL, _ := p["return_url"].(string); returnURL != "" {
+		s["return_url"] = returnURL
+	}
+	return s, nil
+}
+
+// isCustomerField reports whether the fake stores the customer parameter k.
+func isCustomerField(k string) bool {
+	switch k {
+	case "name", "email", "phone", "description", "address", "metadata", "preferred_locales", "tax_exempt":
+		return true
+	}
+	return false
+}
+
+// applyCustomer copies the sent customer fields into c. A field sent with an
+// empty value is removed, except that an empty tax_exempt resets to "none".
+// Metadata and address merge key by key, and an empty key is removed;
+// preferred_locales is replaced.
+func applyCustomer(c, p map[string]any) {
+	for k, sent := range p {
+		if !isCustomerField(k) {
+			continue
+		}
+		switch {
+		case k == "tax_exempt" && sent == "":
+			c[k] = "none"
+		case k == "preferred_locales":
+			if locales := localeList(sent); len(locales) > 0 {
+				c[k] = locales
+			} else {
+				delete(c, k)
+			}
+		case sent == "":
+			delete(c, k)
+		default:
+			sub, isMap := sent.(map[string]any)
+			if !isMap {
+				c[k] = sent
+				continue
+			}
+			merged, _ := c[k].(map[string]any)
+			if merged == nil {
+				merged = make(map[string]any)
+			}
+			for name, val := range sub {
+				if val == "" {
+					delete(merged, name)
+				} else {
+					merged[name] = val
+				}
+			}
+			if len(merged) == 0 {
+				delete(c, k)
+			} else {
+				c[k] = merged
+			}
+		}
+	}
+}
+
+// localeList reads the values of preferred_locales[0], [1] and so on, in
+// index order.
+func localeList(v any) []string {
+	m, _ := v.(map[string]any)
+	byIndex := make(map[int]string, len(m))
+	for k, val := range m {
+		if i, err := strconv.Atoi(k); err == nil {
+			s, _ := val.(string)
+			byIndex[i] = s
+		}
+	}
+	indexes := make([]int, 0, len(byIndex))
+	for i := range byIndex {
+		indexes = append(indexes, i)
+	}
+	slices.Sort(indexes)
+	out := make([]string, 0, len(indexes))
+	for _, i := range indexes {
+		out = append(out, byIndex[i])
+	}
+	return out
+}
+
+// nested turns bracket keys such as address[line1] into nested maps. Every
+// leaf is the first value of its key.
+func nested(values url.Values) map[string]any {
+	out := make(map[string]any, len(values))
+	for key, vals := range values {
+		if len(vals) == 0 {
+			continue
+		}
+		path := []string{key}
+		if i := strings.IndexByte(key, '['); i > 0 && strings.HasSuffix(key, "]") {
+			path = append([]string{key[:i]}, strings.Split(key[i+1:len(key)-1], "][")...)
+		}
+		m := out
+		for _, name := range path[:len(path)-1] {
+			next, ok := m[name].(map[string]any)
+			if !ok {
+				next = make(map[string]any)
+				m[name] = next
+			}
+			m = next
+		}
+		m[path[len(path)-1]] = vals[0]
+	}
+	return out
+}
+
+// segments splits a request path into its decoded segments. It reports false
+// when a segment has an invalid percent escape.
+func segments(path string) ([]string, bool) {
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	for i, p := range parts {
+		s, err := url.PathUnescape(p)
+		if err != nil {
+			return nil, false
+		}
+		parts[i] = s
+	}
+	return parts, true
+}
+
+func cloneValues(v url.Values) url.Values {
+	out := make(url.Values, len(v))
+	for k, vals := range v {
+		out[k] = slices.Clone(vals)
+	}
+	return out
+}
+
+func unsupported(method, path string) error {
+	return fmt.Errorf("%w: %s %s", ErrUnsupportedRequest, method, path)
+}
+
+func notFound(kind, id string) *stripe.Error {
+	e := apiError(http.StatusNotFound, stripe.ErrorTypeInvalidRequest, stripe.ErrorCodeResourceMissing, fmt.Sprintf("No such %s: '%s'", kind, id))
+	e.Param = "id"
+	return e
+}
+
+func missingParam(name string) *stripe.Error {
+	e := apiError(http.StatusBadRequest, stripe.ErrorTypeInvalidRequest, stripe.ErrorCodeParameterMissing, fmt.Sprintf("Missing required param: %s.", name))
+	e.Param = name
+	return e
+}
+
+func apiError(status int, typ stripe.ErrorType, code stripe.ErrorCode, msg string) *stripe.Error {
+	return &stripe.Error{HTTPStatusCode: status, Type: typ, Code: code, Msg: msg}
+}
+
+// unsupportedBackend stands in for the Connect, Uploads and MeterEvents
+// backends. The fake answers none of their calls.
+type unsupportedBackend struct{}
+
+var _ stripe.Backend = unsupportedBackend{}
+
+func (unsupportedBackend) Call(method, path, _ string, _ stripe.ParamsContainer, _ stripe.LastResponseSetter) error {
+	return unsupported(method, path)
+}
+
+func (unsupportedBackend) CallStreaming(method, path, _ string, _ stripe.ParamsContainer, _ stripe.StreamingLastResponseSetter) error {
+	return unsupported(method, path)
+}
+
+func (unsupportedBackend) CallRaw(method, path, _ string, _ []byte, _ *stripe.Params, _ stripe.LastResponseSetter) error {
+	return unsupported(method, path)
+}
+
+func (unsupportedBackend) CallMultipart(method, path, _, _ string, _ *bytes.Buffer, _ *stripe.Params, _ stripe.LastResponseSetter) error {
+	return unsupported(method, path)
+}
+
+func (unsupportedBackend) SetMaxNetworkRetries(int64) {}

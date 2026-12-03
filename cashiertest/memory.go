@@ -1,6 +1,11 @@
 // Package cashiertest holds test helpers for code that uses the cashier
-// package: an in-memory [cashier.Store] and a conformance suite that checks
-// any Store implementation.
+// package.
+//
+// [New] builds a client on a [FakeStripe], an in-process Stripe API, so that
+// tests of your application never call Stripe. [NewCashier] builds a client
+// that sends its requests to a test HTTP server instead. [MemoryStore] is an
+// in-memory [cashier.Store]. [TestStore] checks that any Store implementation
+// follows the Store contract.
 package cashiertest
 
 import (
