@@ -2,6 +2,8 @@
 
 Stripe billing for Go applications. It keeps the Stripe customer of each paying model (a user, a team, an organisation) in step with your own database. It works with any web framework and does not need an ORM.
 
+Package: https://pkg.go.dev/github.com/rezaulhreza/cashier-stripe-go
+
 ## Status
 
 Early development, `v0`. The API can change before `v1.0`.
@@ -18,10 +20,10 @@ Not yet: subscriptions, webhooks, payment methods, invoices and checkout.
 
 ## Install
 
-Requires Go 1.25 or later. There is no tagged release yet, so install from `main`:
+Requires Go 1.25 or later.
 
 ```bash
-go get github.com/rezaulhreza/cashier-stripe-go@main
+go get github.com/rezaulhreza/cashier-stripe-go@v0.1.0
 ```
 
 ## Quick start
