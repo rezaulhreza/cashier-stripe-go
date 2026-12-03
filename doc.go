@@ -8,7 +8,7 @@
 //  1. Embed [Billable] in the model that pays, for example a user or a team.
 //  2. Add a BillableKey method to that model so the library can find its row.
 //  3. Choose a [Store], which reads and writes the billing columns of your
-//     models.
+//     models. For Postgres, use pgxstore.New from the pgxstore package.
 //  4. Build a client once at start-up with [New], passing a [Config] from
 //     [ConfigFromEnv] or [ConfigFromLookup], and the [Store].
 //

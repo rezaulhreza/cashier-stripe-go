@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        go: ['1.24.x', 'stable']
+        go: ['1.25.x', 'stable']
     services:
       postgres:
         image: postgres:16
@@ -44,21 +44,8 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-      mysql:
-        image: mysql:8
-        env:
-          MYSQL_ROOT_PASSWORD: pw
-          MYSQL_DATABASE: cashier
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -ppw"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
       CASHIER_TEST_POSTGRES_URL: postgres://postgres:pw@localhost:5432/postgres?sslmode=disable
-      CASHIER_TEST_MYSQL_URL: root:pw@tcp(localhost:3306)/cashier?parseTime=true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
