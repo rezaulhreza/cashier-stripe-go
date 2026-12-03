@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -46,7 +47,8 @@ type Request struct {
 // subscription is "trialing" while its trial_end is in the future and
 // "active" otherwise, and it has no invoices.
 //
-// A customer stores these parameters: name, email, phone, description, address,
+// A customer read expands invoice_settings.default_payment_method when the
+// request asks for it. A customer stores these parameters: name, email, phone, description, address,
 // metadata, preferred_locales, tax_exempt and invoice_settings. The fake records every other
 // parameter in [FakeStripe.Requests] but does not store it. Objects hold only
 // the fields that the request set, plus id, object, created and livemode. A
@@ -186,7 +188,7 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 	case method == http.MethodPost && len(seg) == 2 && seg[1] == "customers":
 		return f.createCustomer(p), nil
 	case seg[1] == "customers" && len(seg) == 3 && method == http.MethodGet:
-		return f.customer(seg[2])
+		return f.customerView(seg[2], p)
 	case seg[1] == "customers" && len(seg) == 3 && method == http.MethodPost:
 		return f.updateCustomer(seg[2], p)
 	case seg[1] == "customers" && len(seg) == 4 && seg[3] == "tax_ids" && method == http.MethodPost:
@@ -241,6 +243,36 @@ func (f *FakeStripe) customer(id string) (map[string]any, error) {
 	c, ok := f.customers[id]
 	if !ok {
 		return nil, notFound("customer", id)
+	}
+	return c, nil
+}
+
+// customerView returns the customer with invoice_settings.default_payment_method
+// expanded when the request asks for it.
+func (f *FakeStripe) customerView(id string, p map[string]any) (any, error) {
+	c, err := f.customer(id)
+	if err != nil {
+		return nil, err
+	}
+	expand, _ := p["expand"].(map[string]any)
+	for _, v := range expand {
+		if v != "invoice_settings.default_payment_method" {
+			continue
+		}
+		settings, _ := c["invoice_settings"].(map[string]any)
+		pmID, _ := settings["default_payment_method"].(string)
+		if pmID == "" {
+			continue
+		}
+		pm, err := f.paymentMethod(pmID)
+		if err != nil {
+			return nil, err
+		}
+		out := maps.Clone(c)
+		expanded := maps.Clone(settings)
+		expanded["default_payment_method"] = pm
+		out["invoice_settings"] = expanded
+		return out, nil
 	}
 	return c, nil
 }
