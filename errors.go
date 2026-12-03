@@ -2,8 +2,10 @@ package cashier
 
 import "errors"
 
-// Every error the package returns wraps one of these sentinels, so callers
-// can branch with [errors.Is].
+// Every error that the package itself creates wraps one of these sentinels,
+// so callers can branch with [errors.Is]. Errors from Stripe (*stripe.Error)
+// and from your [Store] pass through, wrapped with context where the package
+// adds any.
 var (
 	// ErrMissingConfig reports a required setting that is absent or not valid.
 	ErrMissingConfig = errors.New("cashier: missing config")

@@ -12,6 +12,10 @@
 //  4. Build a client once at start-up with [New], passing a [Config] from
 //     [ConfigFromEnv] or [ConfigFromLookup], and the [Store].
 //
+// Then call the methods on a handle for one model:
+//
+//	customer, err := billing.For(&user).CreateOrGetStripeCustomer(ctx, nil)
+//
 // A [Config] holds the Stripe secret and the webhook secret. Its String,
 // GoString and LogValue methods print both as "[redacted]", so a configuration
 // that is logged or printed does not leak them.

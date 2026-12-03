@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	cashier "github.com/rezaulhreza/cashier-stripe-go"
+	"github.com/rezaulhreza/cashier-stripe-go/cashiertest"
+	"github.com/stripe/stripe-go/v87"
 )
 
 // recordedRequest is one request that the fake server saw. Form comes from the
@@ -116,3 +118,37 @@ type user struct {
 func (u *user) BillableKey() any    { return u.ID }
 func (u *user) StripeName() string  { return u.Name }
 func (u *user) StripeEmail() string { return u.Email }
+
+func ptr[T any](v T) *T { return &v }
+
+// setup returns a fake Stripe server, a store that holds a row with key
+// int64(1), and a client wired to both.
+func setup(t *testing.T) (*fakeStripe, *cashiertest.MemoryStore, *cashier.Cashier[*user]) {
+	t.Helper()
+	fake := newFakeStripe(t)
+	store := storeWithKey1()
+	return fake, store, cashiertest.NewCashier[*user](t, fake.url(), store)
+}
+
+func storeWithKey1() *cashiertest.MemoryStore {
+	store := cashiertest.NewMemoryStore()
+	store.AddBillable(int64(1))
+	return store
+}
+
+// newClientWithConfig builds a client for *user that sends every Stripe
+// request to serverURL. It fills in the secret and backends of cfg.
+func newClientWithConfig(t *testing.T, serverURL string, cfg cashier.Config) *cashier.Cashier[*user] {
+	t.Helper()
+	cfg.Secret = "sk_test_123"
+	cfg.Backends = stripe.NewBackendsWithConfig(&stripe.BackendConfig{
+		URL:               stripe.String(serverURL),
+		MaxNetworkRetries: stripe.Int64(0),
+		LeveledLogger:     &stripe.LeveledLogger{Level: stripe.LevelNull},
+	})
+	c, err := cashier.New[*user](cfg, storeWithKey1())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return c
+}
