@@ -35,25 +35,38 @@ type Request struct {
 // your tests never call Stripe. It keeps its objects in memory and is safe for
 // concurrent use.
 //
-// The fake answers only the endpoints that the library's customer, billing
-// portal and tax ID methods use: customers, the billing portal session and a
-// customer's tax IDs. Any other request returns [ErrUnsupportedRequest].
-// Customer IDs are cus_fake_1, cus_fake_2 and so on; tax IDs are txi_fake_<n>.
+// The fake answers the endpoints that the library's customer, billing
+// portal, tax ID and subscription methods use. Any other request returns
+// [ErrUnsupportedRequest]. Customer IDs are cus_fake_1, cus_fake_2 and so on;
+// tax IDs are txi_fake_<n>, subscriptions sub_fake_<n> and items si_fake_<n>.
+//
+// Add prices with [FakeStripe.AddPrice] or [FakeStripe.AddMeteredPrice]
+// before a subscription uses them. Every payment method ID that starts with
+// "pm_" exists and is a Visa card ending in 4242. Payments always succeed: a
+// subscription is "trialing" while its trial_end is in the future and
+// "active" otherwise, and it has no invoices.
 //
 // A customer stores these parameters: name, email, phone, description, address,
-// metadata, preferred_locales and tax_exempt. The fake records every other
+// metadata, preferred_locales, tax_exempt and invoice_settings. The fake records every other
 // parameter in [FakeStripe.Requests] but does not store it. Objects hold only
 // the fields that the request set, plus id, object, created and livemode. A
 // customer's tax IDs list newest first. A tax ID gets a country only when its
 // type is eu_vat.
 type FakeStripe struct {
-	mu          sync.Mutex
-	customers   map[string]map[string]any
-	taxIDs      map[string][]map[string]any
-	customerSeq int
-	taxIDSeq    int
-	sessionSeq  int
-	requests    []Request
+	mu              sync.Mutex
+	customers       map[string]map[string]any
+	taxIDs          map[string][]map[string]any
+	prices          map[string]map[string]any
+	meters          map[string]map[string]any
+	paymentMethods  map[string]map[string]any
+	subscriptions   map[string]map[string]any
+	subItems        map[string][]map[string]any
+	customerSeq     int
+	taxIDSeq        int
+	sessionSeq      int
+	subscriptionSeq int
+	itemSeq         int
+	requests        []Request
 }
 
 var _ stripe.Backend = (*FakeStripe)(nil)
@@ -61,8 +74,13 @@ var _ stripe.Backend = (*FakeStripe)(nil)
 // NewFakeStripe returns a fake with no objects.
 func NewFakeStripe() *FakeStripe {
 	return &FakeStripe{
-		customers: make(map[string]map[string]any),
-		taxIDs:    make(map[string][]map[string]any),
+		customers:      make(map[string]map[string]any),
+		taxIDs:         make(map[string][]map[string]any),
+		prices:         make(map[string]map[string]any),
+		meters:         make(map[string]map[string]any),
+		paymentMethods: make(map[string]map[string]any),
+		subscriptions:  make(map[string]map[string]any),
+		subItems:       make(map[string][]map[string]any),
 	}
 }
 
@@ -181,6 +199,26 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.deleteTaxID(seg[2], seg[4])
 	case seg[1] == "billing_portal" && len(seg) == 3 && seg[2] == "sessions" && method == http.MethodPost:
 		return f.createPortalSession(p)
+	case seg[1] == "prices" && len(seg) == 3 && method == http.MethodGet:
+		return f.price(seg[2])
+	case seg[1] == "billing" && len(seg) == 4 && seg[2] == "meters" && method == http.MethodGet:
+		return f.meter(seg[3])
+	case seg[1] == "payment_methods" && len(seg) == 3 && method == http.MethodGet:
+		return f.paymentMethod(seg[2])
+	case seg[1] == "payment_methods" && len(seg) == 4 && seg[3] == "attach" && method == http.MethodPost:
+		return f.attachPaymentMethod(seg[2], p)
+	case seg[1] == "subscriptions" && len(seg) == 2 && method == http.MethodPost:
+		return f.createSubscription(p)
+	case seg[1] == "subscriptions" && len(seg) == 3 && method == http.MethodGet:
+		return f.getSubscription(seg[2])
+	case seg[1] == "subscriptions" && len(seg) == 3 && method == http.MethodPost:
+		return f.updateSubscription(seg[2], p)
+	case seg[1] == "subscriptions" && len(seg) == 3 && method == http.MethodDelete:
+		return f.cancelSubscription(seg[2])
+	case seg[1] == "subscription_items" && len(seg) == 2 && method == http.MethodPost:
+		return f.createSubscriptionItem(p)
+	case seg[1] == "subscription_items" && len(seg) == 3:
+		return f.subscriptionItem(seg[2], method, p)
 	}
 	return nil, unsupported(method, path)
 }
@@ -310,7 +348,7 @@ func (f *FakeStripe) createPortalSession(p map[string]any) (any, error) {
 // isCustomerField reports whether the fake stores the customer parameter k.
 func isCustomerField(k string) bool {
 	switch k {
-	case "name", "email", "phone", "description", "address", "metadata", "preferred_locales", "tax_exempt":
+	case "name", "email", "phone", "description", "address", "metadata", "preferred_locales", "tax_exempt", "invoice_settings":
 		return true
 	}
 	return false
