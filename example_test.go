@@ -3,6 +3,7 @@ package cashier_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	cashier "github.com/rezaulhreza/cashier-stripe-go"
 	"github.com/rezaulhreza/cashier-stripe-go/cashiertest"
@@ -78,4 +79,28 @@ func ExampleCustomer_NewSubscription() {
 	}
 	fmt.Println(sub.StripeStatus, sub.OnTrial(), subscribed)
 	// Output: trialing true true
+}
+
+func ExampleCashier_WebhookHandler() {
+	c, err := cashier.New[*User](cashier.Config{
+		Secret:        "sk_test_123",
+		WebhookSecret: "whsec_123",
+		// Dispatch receives the webhook events. Send your own email when a
+		// payment needs the customer.
+		Dispatch: func(ctx context.Context, event any) error {
+			if e, ok := event.(cashier.PaymentActionRequired); ok {
+				fmt.Println("ask customer", e.Billable.Key, "to confirm", e.Payment.PaymentIntent.ID)
+			}
+			return nil
+		},
+	}, cashiertest.NewMemoryStore())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("POST /stripe/webhook", c.WebhookHandler())
+	fmt.Println("ready")
+	// Output: ready
 }

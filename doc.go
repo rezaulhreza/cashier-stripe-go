@@ -1,7 +1,7 @@
 // Package cashier adds Stripe billing to a Go application. It creates and
 // updates Stripe customers for the models in your own database, runs their
-// subscriptions with trials, quantities, swaps and cancellations, opens the
-// billing portal and manages tax IDs. It does not depend on a web framework, an
+// subscriptions with trials, quantities, swaps and cancellations, handles
+// Stripe webhooks, opens the billing portal and manages tax IDs. It does not depend on a web framework, an
 // ORM or a database driver.
 //
 // To set it up:
@@ -20,6 +20,12 @@
 //		TrialDays(14).
 //		Create(ctx, paymentMethodID, nil, nil)
 //	ok, err := billing.For(&user).Subscribed(ctx, "default")
+//
+// To keep your database in step with changes made at Stripe, mount
+// [Cashier.WebhookHandler] on a POST route, or call [Cashier.HandleWebhook]
+// with the raw body and the Stripe-Signature header. Config.Dispatch
+// receives the webhook events, and [Cashier.OnWebhook] adds handlers for
+// more event types.
 //
 // A [Config] holds the Stripe secret and the webhook secret. Its String,
 // GoString and LogValue methods print both as "[redacted]", so a configuration

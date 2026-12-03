@@ -12,12 +12,13 @@ Works now:
 
 - Create, update, sync and fetch the Stripe customer of a model.
 - Subscriptions: trials, quantities, several prices, swaps, cancel and resume.
+- Webhooks: signature check, local state kept in step with Stripe, events for your own code.
 - Billing portal links and redirects.
 - Tax IDs and tax exemption checks.
 - A Postgres store on pgx, with migrations for new databases.
 - An in-process fake Stripe, so your tests never call Stripe.
 
-Not yet: webhooks, payment methods beyond the default one, invoices and checkout.
+Not yet: payment methods beyond the default one, charges, invoices, coupons and checkout.
 
 ## Install
 
@@ -138,6 +139,87 @@ subs, err := billing.Subscriptions(ctx, cashier.SubscriptionQuery{
 })
 ```
 
+## Webhooks
+
+Stripe tells your app about changes that happen outside it: a renewal that fails, a subscription changed in the dashboard, a card the bank replaced. The webhook handler keeps your database in step.
+
+Set the endpoint's signing secret, then mount the handler on a POST route. Put nothing in front of it that reads the body or checks CSRF, because the signature covers the raw body.
+
+```go
+cfg.WebhookSecret = os.Getenv("STRIPE_WEBHOOK_SECRET") // ConfigFromEnv reads it too
+```
+
+`net/http`:
+
+```go
+mux := http.NewServeMux()
+mux.Handle("POST /stripe/webhook", billing.WebhookHandler())
+```
+
+Chi:
+
+```go
+r := chi.NewRouter()
+r.Method(http.MethodPost, "/stripe/webhook", billing.WebhookHandler())
+```
+
+Laravel Go, in a route function passed as `Bare` in `laravel.Routes`, so the route has no session or CSRF check:
+
+```go
+func Webhooks(route *routing.Router, cfg *config.Config) {
+	route.Handle("POST /stripe/webhook", billing.WebhookHandler())
+}
+```
+
+Other frameworks can call the plain function with the raw body and the header:
+
+```go
+err := billing.HandleWebhook(ctx, body, r.Header.Get("Stripe-Signature"))
+```
+
+In the Stripe dashboard, send these events to the endpoint:
+
+- `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`
+- `customer.updated`, `customer.deleted`
+- `payment_method.automatically_updated`
+- `invoice.payment_action_required`, `invoice.payment_succeeded`
+
+The handler answers 200 for every event it accepts, including types it does not handle, and 403 when the signature check fails. Timestamps older than five minutes are rejected; set `Config.WebhookTolerance` to change that. On any other error it answers 500, so Stripe sends the event again. Set `Config.Logger` to see those errors.
+
+During development, the Stripe CLI forwards events to your machine and prints the signing secret:
+
+```bash
+stripe listen --forward-to localhost:8080/stripe/webhook
+```
+
+### Your own code
+
+`Config.Dispatch` receives `cashier.WebhookReceived` for every checked event and `cashier.WebhookHandled` after the handlers ran. When a renewal needs the customer, for example for 3D Secure, it receives `cashier.PaymentActionRequired`. Send your own email from there:
+
+```go
+cfg.Dispatch = func(ctx context.Context, event any) error {
+	switch e := event.(type) {
+	case cashier.PaymentActionRequired:
+		return mailer.SendConfirmPayment(ctx, e.Billable.Key, e.Payment)
+	}
+	return nil
+}
+```
+
+An error from `Dispatch` fails the webhook, so Stripe sends it again.
+
+To handle more event types, add a handler. For a type the library handles, yours runs after it:
+
+```go
+billing.OnWebhook("invoice.paid", func(ctx context.Context, event *stripe.Event) error {
+	var invoice stripe.Invoice
+	if err := json.Unmarshal(event.Data.Raw, &invoice); err != nil {
+		return err
+	}
+	return receipts.Record(ctx, &invoice)
+})
+```
+
 ## Database
 
 The store reads and writes four columns on your users table: `stripe_id`, `pm_type`, `pm_last_four` and `trial_ends_at`. Table and column names are configurable in `pgxstore.Config`.
@@ -179,9 +261,11 @@ sub, err := billing.For(&user).NewSubscription("default", "price_monthly").Creat
 
 In the fake, every payment succeeds.
 
+To test your webhook route, sign the body with stripe-go's `webhook.GenerateTestSignedPayload` and the same secret as `Config.WebhookSecret`.
+
 ## Configuration
 
-`cashier.ConfigFromEnv` reads `STRIPE_SECRET` (required), `CASHIER_CURRENCY` (default `usd`) and `CASHIER_CURRENCY_LOCALE` (default `en`). See `cashier.Config` for the other settings. Printing or logging a `Config` never shows the secrets.
+`cashier.ConfigFromEnv` reads `STRIPE_SECRET` (required), `STRIPE_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_TOLERANCE` (seconds, default 300), `CASHIER_CURRENCY` (default `usd`) and `CASHIER_CURRENCY_LOCALE` (default `en`). See `cashier.Config` for the other settings. Printing or logging a `Config` never shows the secrets.
 
 ## Licence
 
