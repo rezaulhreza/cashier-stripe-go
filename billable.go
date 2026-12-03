@@ -41,7 +41,35 @@ type (
 	// 4217 code. [Customer.PreferredCurrency] uses it before the configured
 	// currency.
 	CurrencyPreferrer interface{ PreferredCurrency() string }
+
+	// TaxRatesProvider supplies the IDs of the Stripe tax rates that apply
+	// to the model's subscriptions as a whole.
+	TaxRatesProvider interface{ TaxRates() []string }
+
+	// PriceTaxRatesProvider supplies Stripe tax rate IDs for single prices,
+	// keyed by price ID. They apply to the subscription item of that price.
+	PriceTaxRatesProvider interface{ PriceTaxRates() map[string][]string }
 )
+
+// taxRates returns the model's subscription tax rates, or nil.
+func taxRates(owner BillableModel) []string {
+	if p, ok := owner.(TaxRatesProvider); ok {
+		if rates := p.TaxRates(); len(rates) > 0 {
+			return rates
+		}
+	}
+	return nil
+}
+
+// priceTaxRates returns the model's tax rates for price, or nil.
+func priceTaxRates(owner BillableModel, price string) []string {
+	if p, ok := owner.(PriceTaxRatesProvider); ok {
+		if rates := p.PriceTaxRates()[price]; len(rates) > 0 {
+			return rates
+		}
+	}
+	return nil
+}
 
 // Address is a postal address. Empty fields are left out of requests to
 // Stripe. It holds plain data and is not safe for concurrent writes.

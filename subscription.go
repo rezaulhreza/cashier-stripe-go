@@ -47,8 +47,11 @@ type Subscription struct {
 	// Items are the subscription's items, ordered by ID.
 	Items []*SubscriptionItem `db:"-" json:"items"`
 
-	e     *engine
-	owner BillableModel
+	e          *engine
+	owner      BillableModel
+	anchor     any // int64 or "now"
+	thresholds Options
+	promotion  string
 	behaviour
 }
 

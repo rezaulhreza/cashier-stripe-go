@@ -47,6 +47,85 @@ func (b *behaviour) paymentBehavior() string {
 	return b.payment
 }
 
+// NoProrate creates the new subscription without proration.
+func (b *SubscriptionBuilder) NoProrate() *SubscriptionBuilder { b.proration = ProrationNone; return b }
+
+// Prorate creates the new subscription with proration. This is
+// the default.
+func (b *SubscriptionBuilder) Prorate() *SubscriptionBuilder {
+	b.proration = ProrationCreateProrations
+	return b
+}
+
+// AlwaysInvoice prorates the new subscription and invoices
+// the customer at once.
+func (b *SubscriptionBuilder) AlwaysInvoice() *SubscriptionBuilder {
+	b.proration = ProrationAlwaysInvoice
+	return b
+}
+
+// SetProrationBehavior sets the proration behaviour by its Stripe name, such
+// as [ProrationNone].
+func (b *SubscriptionBuilder) SetProrationBehavior(behavior string) *SubscriptionBuilder {
+	b.proration = behavior
+	return b
+}
+
+// ProrateBehavior returns the proration behaviour that the next change uses.
+func (b *SubscriptionBuilder) ProrateBehavior() string { return b.prorationBehavior() }
+
+// DefaultIncomplete leaves the subscription incomplete when a payment needs the
+// customer's action. This is the default.
+func (b *SubscriptionBuilder) DefaultIncomplete() *SubscriptionBuilder {
+	b.payment = PaymentDefaultIncomplete
+	return b
+}
+
+// AllowPaymentFailures creates the new subscription even when
+// its payment fails.
+func (b *SubscriptionBuilder) AllowPaymentFailures() *SubscriptionBuilder {
+	b.payment = PaymentAllowIncomplete
+	return b
+}
+
+// PendingIfPaymentFails creates the new subscription only
+// after its payment succeeds.
+func (b *SubscriptionBuilder) PendingIfPaymentFails() *SubscriptionBuilder {
+	b.payment = PaymentPendingIfIncomplete
+	return b
+}
+
+// ErrorIfPaymentFails makes Stripe reject the new subscription
+// when its payment fails.
+func (b *SubscriptionBuilder) ErrorIfPaymentFails() *SubscriptionBuilder {
+	b.payment = PaymentErrorIfIncomplete
+	return b
+}
+
+// SetPaymentBehavior sets the payment behaviour by its Stripe name, such as
+// [PaymentAllowIncomplete].
+func (b *SubscriptionBuilder) SetPaymentBehavior(behavior string) *SubscriptionBuilder {
+	b.payment = behavior
+	return b
+}
+
+// PaymentBehavior returns the payment behaviour that the next change uses.
+func (b *SubscriptionBuilder) PaymentBehavior() string { return b.paymentBehavior() }
+
+// IgnoreIncompletePayments makes the next change return without an
+// [*IncompletePaymentError] when its payment is incomplete.
+func (b *SubscriptionBuilder) IgnoreIncompletePayments() *SubscriptionBuilder {
+	b.skipConfirm = true
+	return b
+}
+
+// WithPaymentConfirmationOptions sets the options that the next change sends
+// when it confirms an incomplete payment.
+func (b *SubscriptionBuilder) WithPaymentConfirmationOptions(opts Options) *SubscriptionBuilder {
+	b.confirmOpts = opts
+	return b
+}
+
 // NoProrate makes the following changes to the subscription without proration.
 func (s *Subscription) NoProrate() *Subscription { s.proration = ProrationNone; return s }
 
