@@ -32,4 +32,42 @@ var (
 
 	// ErrBillableNotFound reports a billable that the store cannot find.
 	ErrBillableNotFound = errors.New("cashier: billable not found")
+
+	// ErrSubscriptionNotFound reports a subscription that the store cannot
+	// find.
+	ErrSubscriptionNotFound = errors.New("cashier: subscription not found")
+
+	// ErrSubscriptionItemNotFound reports a subscription item that the store
+	// cannot find, or a price that the subscription does not have.
+	ErrSubscriptionItemNotFound = errors.New("cashier: subscription item not found")
+
+	// ErrInvalidSubscription reports a subscription ID or item ID that is
+	// empty, only white space, "." or "..", which cannot name one object in a
+	// request path. The call makes no request.
+	ErrInvalidSubscription = errors.New("cashier: invalid subscription")
+
+	// ErrDetachedSubscription reports a call to Stripe on a [Subscription]
+	// that the library did not return, such as one built by hand. Load it
+	// through [Customer.Subscription] or [Cashier.Subscriptions] first.
+	ErrDetachedSubscription = errors.New("cashier: subscription has no client")
+
+	// ErrSubscriptionUpdate reports a change that a subscription cannot take:
+	// its first payment is incomplete, the price is already on it, or the
+	// price is the last one.
+	ErrSubscriptionUpdate = errors.New("cashier: subscription cannot be updated")
+
+	// ErrInvalidArgument reports an argument that the call cannot use, such
+	// as no price, a missing price on a subscription with several prices, or
+	// a trial end in the past. The call makes no request.
+	ErrInvalidArgument = errors.New("cashier: invalid argument")
+
+	// ErrNotOnGracePeriod reports an attempt to resume a subscription that is
+	// not cancelled with time left before it ends.
+	ErrNotOnGracePeriod = errors.New("cashier: subscription is not on its grace period")
+
+	// ErrIncompletePayment reports a payment that needs more from the
+	// customer: a new payment method, an extra step such as 3D Secure, or a
+	// confirmation. The error is an [*IncompletePaymentError], which holds
+	// the [Payment].
+	ErrIncompletePayment = errors.New("cashier: incomplete payment")
 )

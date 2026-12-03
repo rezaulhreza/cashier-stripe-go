@@ -347,3 +347,82 @@ func TestStoreWrapsNotFound(t *testing.T) {
 		t.Errorf("error = %v, want one that wraps cashier.ErrBillableNotFound", err)
 	}
 }
+
+func TestPostgresUUIDSubscriptions(t *testing.T) {
+	t.Parallel()
+	const key = "1b4e28ba-2fa1-11d2-883f-0016e7a0c1b7"
+	cfg := pgxstore.Config{BillableKeyType: "uuid"}
+	pool := newSchema(t, cfg, `create table users (id uuid primary key, name text)`)
+	store := newStore(t, pool, cfg)
+	ctx := context.Background()
+
+	var typ string
+	err := pool.QueryRow(ctx, `select data_type from information_schema.columns
+		where table_schema = current_schema() and table_name = 'subscriptions' and column_name = 'user_id'`).Scan(&typ)
+	if err != nil || typ != "uuid" {
+		t.Fatalf("subscriptions.user_id type = %q, %v; want uuid", typ, err)
+	}
+	created := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	sub := &cashier.Subscription{BillableKey: key, Type: "default", StripeID: "sub_u", StripeStatus: "active", CreatedAt: &created, UpdatedAt: &created}
+	if err := store.CreateSubscription(ctx, sub); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	got, err := store.Subscriptions(ctx, cashier.SubscriptionQuery{BillableKey: key})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Subscriptions = %d, %v; want 1", len(got), err)
+	}
+	if got[0].BillableKey != key {
+		t.Errorf("BillableKey = %#v, want %q", got[0].BillableKey, key)
+	}
+}
+
+func TestPostgresSubscriptionTimesRoundTrip(t *testing.T) {
+	t.Parallel()
+	london, err := time.LoadLocation("Europe/London")
+	if err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	cfg := pgxstore.Config{Location: london}
+	pool := newSchema(t, cfg, createUsersBigint)
+	store := newStore(t, pool, cfg)
+	ctx := context.Background()
+
+	// 09:00 UTC is 10:00 in London in July.
+	trial := time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)
+	sub := &cashier.Subscription{BillableKey: int64(1), Type: "default", StripeID: "sub_t", StripeStatus: "trialing", TrialEndsAt: &trial, CreatedAt: &trial, UpdatedAt: &trial}
+	if err := store.CreateSubscription(ctx, sub); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var wall string
+	if err := pool.QueryRow(ctx, `select to_char(trial_ends_at, 'HH24:MI') from subscriptions`).Scan(&wall); err != nil {
+		t.Fatalf("read column: %v", err)
+	}
+	if wall != "10:00" {
+		t.Errorf("stored wall clock = %s, want 10:00", wall)
+	}
+	got, err := store.Subscriptions(ctx, cashier.SubscriptionQuery{StripeID: "sub_t"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Subscriptions = %d, %v; want 1", len(got), err)
+	}
+	if !got[0].TrialEndsAt.Equal(trial) {
+		t.Errorf("TrialEndsAt = %v, want %v", got[0].TrialEndsAt, trial)
+	}
+	onTrial, err := store.Subscriptions(ctx, cashier.SubscriptionQuery{Scopes: []cashier.SubscriptionScope{cashier.ScopeOnTrial}, Now: trial.Add(-time.Minute)})
+	if err != nil || len(onTrial) != 1 {
+		t.Errorf("on trial a minute before the end = %d, %v; want 1", len(onTrial), err)
+	}
+}
+
+func TestBillableKeyTypeValidation(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []string{"", "bigint", "uuid", "text"} {
+		if _, err := pgxstore.Migrations(pgxstore.Config{BillableKeyType: typ}); err != nil {
+			t.Errorf("BillableKeyType %q: %v", typ, err)
+		}
+	}
+	for _, typ := range []string{"integer", "uuid; drop table x", "UUID"} {
+		if _, err := pgxstore.Migrations(pgxstore.Config{BillableKeyType: typ}); !errors.Is(err, pgxstore.ErrInvalidIdentifier) {
+			t.Errorf("BillableKeyType %q: error = %v, want ErrInvalidIdentifier", typ, err)
+		}
+	}
+}

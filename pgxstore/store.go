@@ -27,10 +27,13 @@ var ErrInvalidIdentifier = errors.New("pgxstore: invalid identifier")
 var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
 
 // DB is the part of pgx that the store needs. A *pgxpool.Pool, a *pgx.Conn and
-// a pgx.Tx all satisfy it.
+// a pgx.Tx all satisfy it. The store calls Begin to write a subscription and
+// its items together; on a pgx.Tx, Begin makes a savepoint.
 type DB interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 // Config names the billable table and its columns. A zero field takes its
@@ -47,12 +50,14 @@ type Config struct {
 	// "id". It may be an integer, uuid or text column.
 	BillableKey string
 
-	// BillableForeignKey is the column that points at the billable's key in
-	// the tables that [Migrations] creates. The default is "user_id". The
-	// column is a bigint, so the generated tables suit integer keys. If your
-	// keys are uuid or text, change the column type in your own copy of the
-	// migration.
+	// BillableForeignKey is the column of the subscriptions table that holds
+	// the billable's key. The default is "user_id".
 	BillableForeignKey string
+
+	// BillableKeyType is the column type of BillableForeignKey in the tables
+	// that [Migrations] creates: "bigint" (the default), "uuid" or "text".
+	// Choose the type of your billable table's key.
+	BillableKeyType string
 
 	// Location is the time zone of the timestamp columns, which hold no zone.
 	// The default is [time.UTC].
@@ -74,6 +79,13 @@ func (cfg Config) withDefaults() (Config, error) {
 	if cfg.Location == nil {
 		cfg.Location = time.UTC
 	}
+	switch cfg.BillableKeyType {
+	case "":
+		cfg.BillableKeyType = "bigint"
+	case "bigint", "uuid", "text":
+	default:
+		return Config{}, fmt.Errorf("%w: BillableKeyType %q is not bigint, uuid or text", ErrInvalidIdentifier, cfg.BillableKeyType)
+	}
 	for _, name := range []string{cfg.BillableTable, cfg.BillableKey, cfg.BillableForeignKey,
 		cfg.billableIndexName(), cfg.subscriptionsIndexName()} {
 		if !identifier.MatchString(name) {
@@ -92,10 +104,16 @@ func (cfg Config) subscriptionsIndexName() string {
 // Store is a [cashier.Store] on Postgres. It never creates or changes tables;
 // see [Migrations]. It is safe for concurrent use when its DB is.
 type Store struct {
-	db      DB
-	loc     *time.Location
-	findSQL string
-	setSQL  string
+	db  DB
+	loc *time.Location
+	sql queries
+}
+
+// queries holds the SQL text that depends on the configured names.
+type queries struct {
+	find, setStripeID, setPaymentMethod, setTrial, billables string
+	selectSubs, insertSub, updateSub                         string
+	fk                                                       string
 }
 
 var _ cashier.Store = (*Store)(nil)
@@ -113,11 +131,26 @@ func New(db DB, cfg Config) (*Store, error) {
 	}
 	table := quote(cfg.BillableTable)
 	key := quote(cfg.BillableKey)
+	fk := quote(cfg.BillableForeignKey)
+	selectBillable := fmt.Sprintf(`select %s, stripe_id, pm_type, pm_last_four, trial_ends_at from %s`, key, table)
 	return &Store{
-		db:      db,
-		loc:     cfg.Location,
-		findSQL: fmt.Sprintf(`select %s, stripe_id, pm_type, pm_last_four, trial_ends_at from %s where stripe_id = $1`, key, table),
-		setSQL:  fmt.Sprintf(`update %s set stripe_id = $1 where %s = $2`, table, key),
+		db:  db,
+		loc: cfg.Location,
+		sql: queries{
+			find:             selectBillable + ` where stripe_id = $1`,
+			billables:        selectBillable + ` where trial_ends_at is not null and `,
+			setStripeID:      fmt.Sprintf(`update %s set stripe_id = $1 where %s = $2`, table, key),
+			setPaymentMethod: fmt.Sprintf(`update %s set pm_type = $1, pm_last_four = $2 where %s = $3`, table, key),
+			setTrial:         fmt.Sprintf(`update %s set trial_ends_at = $1 where %s = $2`, table, key),
+			selectSubs: fmt.Sprintf(`select id, %s, type, stripe_id, stripe_status, stripe_price, quantity,
+	trial_ends_at, ends_at, created_at, updated_at from subscriptions`, fk),
+			insertSub: fmt.Sprintf(`insert into subscriptions (%s, type, stripe_id, stripe_status, stripe_price,
+	quantity, trial_ends_at, ends_at, created_at, updated_at)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`, fk),
+			updateSub: `update subscriptions set stripe_status = $1, stripe_price = $2, quantity = $3,
+	trial_ends_at = $4, ends_at = $5, updated_at = $6 where id = $7`,
+			fk: fk,
+		},
 	}, nil
 }
 
@@ -129,7 +162,7 @@ func (s *Store) FindBillableByStripeID(ctx context.Context, stripeID string) (*c
 		key   any
 		trial *time.Time
 	)
-	err := s.db.QueryRow(ctx, s.findSQL, stripeID).Scan(&key, &rec.StripeID, &rec.PMType, &rec.PMLastFour, &trial)
+	err := s.db.QueryRow(ctx, s.sql.find, stripeID).Scan(&key, &rec.StripeID, &rec.PMType, &rec.PMLastFour, &trial)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("pgxstore: stripe id %q: %w", stripeID, cashier.ErrBillableNotFound)
 	}
@@ -139,13 +172,7 @@ func (s *Store) FindBillableByStripeID(ctx context.Context, stripeID string) (*c
 	if rec.Key, err = normaliseKey(key); err != nil {
 		return nil, err
 	}
-	if trial != nil {
-		// The column has no zone, and pgx reads it as UTC. Keep the wall
-		// clock and attach the configured zone.
-		t := time.Date(trial.Year(), trial.Month(), trial.Day(),
-			trial.Hour(), trial.Minute(), trial.Second(), trial.Nanosecond(), s.loc)
-		rec.TrialEndsAt = &t
-	}
+	rec.TrialEndsAt = s.fromColumn(trial)
 	return &rec, nil
 }
 
@@ -153,7 +180,7 @@ func (s *Store) FindBillableByStripeID(ctx context.Context, stripeID string) (*c
 // that suits the key column: an integer, or a string for a uuid or text
 // column.
 func (s *Store) SetBillableStripeID(ctx context.Context, key any, stripeID *string) error {
-	tag, err := s.db.Exec(ctx, s.setSQL, stripeID, key)
+	tag, err := s.db.Exec(ctx, s.sql.setStripeID, stripeID, key)
 	if err != nil {
 		return fmt.Errorf("pgxstore: set stripe id: %w", err)
 	}

@@ -9,10 +9,13 @@
 package cashiertest
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
+	"time"
 
 	cashier "github.com/rezaulhreza/cashier-stripe-go"
 )
@@ -26,8 +29,12 @@ import (
 // held as given. MemoryStore returns copies, so callers cannot change a stored
 // record through a value that the store returned.
 type MemoryStore struct {
-	mu   sync.Mutex
-	rows map[any]*cashier.Billable
+	mu      sync.Mutex
+	rows    map[any]*cashier.Billable
+	subs    []*cashier.Subscription // without items
+	items   []*cashier.SubscriptionItem
+	subSeq  int64
+	itemSeq int64
 }
 
 var _ cashier.Store = (*MemoryStore)(nil)
@@ -78,6 +85,250 @@ func (s *MemoryStore) SetBillableStripeID(_ context.Context, key any, stripeID *
 	return nil
 }
 
+// SetBillablePaymentMethod implements [cashier.Store].
+func (s *MemoryStore) SetBillablePaymentMethod(_ context.Context, key any, pmType, pmLastFour *string) error {
+	key = normaliseKey(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, ok := s.rows[key]
+	if !ok {
+		return fmt.Errorf("cashiertest: key %v: %w", key, cashier.ErrBillableNotFound)
+	}
+	row.PMType, row.PMLastFour = cloneString(pmType), cloneString(pmLastFour)
+	return nil
+}
+
+// SetBillableTrialEndsAt implements [cashier.Store].
+func (s *MemoryStore) SetBillableTrialEndsAt(_ context.Context, key any, trialEndsAt *time.Time) error {
+	key = normaliseKey(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, ok := s.rows[key]
+	if !ok {
+		return fmt.Errorf("cashiertest: key %v: %w", key, cashier.ErrBillableNotFound)
+	}
+	row.TrialEndsAt = cloneTime(trialEndsAt)
+	return nil
+}
+
+// Billables implements [cashier.Store]. The records come in no fixed order.
+func (s *MemoryStore) Billables(_ context.Context, q cashier.BillableQuery) ([]*cashier.BillableRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*cashier.BillableRecord
+	for key, row := range s.rows {
+		if q.Matches(row) {
+			out = append(out, &cashier.BillableRecord{Key: key, Billable: cloneBillable(row)})
+		}
+	}
+	return out, nil
+}
+
+// Subscriptions implements [cashier.Store].
+func (s *MemoryStore) Subscriptions(_ context.Context, q cashier.SubscriptionQuery) ([]*cashier.Subscription, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*cashier.Subscription
+	for _, sub := range s.subs {
+		c := s.withItems(sub)
+		if q.Matches(c) {
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(a, b *cashier.Subscription) int {
+		if c := compareTime(b.CreatedAt, a.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return out, nil
+}
+
+// CreateSubscription implements [cashier.Store].
+func (s *MemoryStore) CreateSubscription(_ context.Context, sub *cashier.Subscription) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, other := range s.subs {
+		if other.StripeID == sub.StripeID {
+			return fmt.Errorf("cashiertest: subscription %s already exists", sub.StripeID)
+		}
+	}
+	for _, item := range sub.Items {
+		if s.itemIndex(item.StripeID) >= 0 {
+			return fmt.Errorf("cashiertest: subscription item %s already exists", item.StripeID)
+		}
+	}
+	s.subSeq++
+	sub.ID = s.subSeq
+	row := cloneSubscription(sub)
+	row.BillableKey = normaliseKey(row.BillableKey)
+	row.Items = nil
+	s.subs = append(s.subs, row)
+	for _, item := range sub.Items {
+		s.itemSeq++
+		item.ID, item.SubscriptionID = s.itemSeq, sub.ID
+		s.items = append(s.items, cloneItem(item))
+	}
+	return nil
+}
+
+// UpdateSubscription implements [cashier.Store].
+func (s *MemoryStore) UpdateSubscription(_ context.Context, sub *cashier.Subscription) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.subIndex(sub.ID)
+	if i < 0 {
+		return fmt.Errorf("cashiertest: subscription %d: %w", sub.ID, cashier.ErrSubscriptionNotFound)
+	}
+	row := s.subs[i]
+	row.StripeStatus = sub.StripeStatus
+	row.StripePrice = cloneString(sub.StripePrice)
+	row.Quantity = cloneInt(sub.Quantity)
+	row.TrialEndsAt = cloneTime(sub.TrialEndsAt)
+	row.EndsAt = cloneTime(sub.EndsAt)
+	row.UpdatedAt = cloneTime(sub.UpdatedAt)
+	return nil
+}
+
+// DeleteSubscription implements [cashier.Store].
+func (s *MemoryStore) DeleteSubscription(_ context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.subIndex(id)
+	if i < 0 {
+		return fmt.Errorf("cashiertest: subscription %d: %w", id, cashier.ErrSubscriptionNotFound)
+	}
+	s.subs = slices.Delete(s.subs, i, i+1)
+	s.items = slices.DeleteFunc(s.items, func(item *cashier.SubscriptionItem) bool { return item.SubscriptionID == id })
+	return nil
+}
+
+// SaveSubscriptionItem implements [cashier.Store].
+func (s *MemoryStore) SaveSubscriptionItem(_ context.Context, item *cashier.SubscriptionItem) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.subIndex(item.SubscriptionID) < 0 {
+		return fmt.Errorf("cashiertest: subscription %d: %w", item.SubscriptionID, cashier.ErrSubscriptionNotFound)
+	}
+	if i := s.itemIndex(item.StripeID); i >= 0 {
+		row := s.items[i]
+		item.ID = row.ID
+		if row.SubscriptionID != item.SubscriptionID {
+			return fmt.Errorf("cashiertest: subscription item %s belongs to another subscription", item.StripeID)
+		}
+		created := row.CreatedAt
+		s.items[i] = cloneItem(item)
+		s.items[i].CreatedAt = created
+		return nil
+	}
+	s.itemSeq++
+	item.ID = s.itemSeq
+	s.items = append(s.items, cloneItem(item))
+	return nil
+}
+
+// DeleteSubscriptionItemsExcept implements [cashier.Store].
+func (s *MemoryStore) DeleteSubscriptionItemsExcept(_ context.Context, subscriptionID int64, keep []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.subIndex(subscriptionID) < 0 {
+		return fmt.Errorf("cashiertest: subscription %d: %w", subscriptionID, cashier.ErrSubscriptionNotFound)
+	}
+	s.items = slices.DeleteFunc(s.items, func(item *cashier.SubscriptionItem) bool {
+		return item.SubscriptionID == subscriptionID && !slices.Contains(keep, item.StripeID)
+	})
+	return nil
+}
+
+func (s *MemoryStore) subIndex(id int64) int {
+	return slices.IndexFunc(s.subs, func(sub *cashier.Subscription) bool { return sub.ID == id })
+}
+
+func (s *MemoryStore) itemIndex(stripeID string) int {
+	return slices.IndexFunc(s.items, func(item *cashier.SubscriptionItem) bool { return item.StripeID == stripeID })
+}
+
+// withItems returns a copy of sub with copies of its items, ordered by ID.
+func (s *MemoryStore) withItems(sub *cashier.Subscription) *cashier.Subscription {
+	c := cloneSubscription(sub)
+	for _, item := range s.items {
+		if item.SubscriptionID == sub.ID {
+			c.Items = append(c.Items, cloneItem(item))
+		}
+	}
+	slices.SortFunc(c.Items, func(a, b *cashier.SubscriptionItem) int { return cmp.Compare(a.ID, b.ID) })
+	return c
+}
+
+// cloneSubscription copies the stored fields of sub, without items.
+func cloneSubscription(sub *cashier.Subscription) *cashier.Subscription {
+	return &cashier.Subscription{
+		ID:           sub.ID,
+		BillableKey:  sub.BillableKey,
+		Type:         sub.Type,
+		StripeID:     sub.StripeID,
+		StripeStatus: sub.StripeStatus,
+		StripePrice:  cloneString(sub.StripePrice),
+		Quantity:     cloneInt(sub.Quantity),
+		TrialEndsAt:  cloneTime(sub.TrialEndsAt),
+		EndsAt:       cloneTime(sub.EndsAt),
+		CreatedAt:    cloneTime(sub.CreatedAt),
+		UpdatedAt:    cloneTime(sub.UpdatedAt),
+	}
+}
+
+func cloneItem(item *cashier.SubscriptionItem) *cashier.SubscriptionItem {
+	return &cashier.SubscriptionItem{
+		ID:             item.ID,
+		SubscriptionID: item.SubscriptionID,
+		StripeID:       item.StripeID,
+		StripeProduct:  item.StripeProduct,
+		StripePrice:    item.StripePrice,
+		Quantity:       cloneInt(item.Quantity),
+		MeterID:        cloneString(item.MeterID),
+		MeterEventName: cloneString(item.MeterEventName),
+		CreatedAt:      cloneTime(item.CreatedAt),
+		UpdatedAt:      cloneTime(item.UpdatedAt),
+	}
+}
+
+func cloneString(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+func cloneInt(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+func cloneTime(v *time.Time) *time.Time {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+// compareTime orders nil before every time.
+func compareTime(a, b *time.Time) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return -1
+	case b == nil:
+		return 1
+	}
+	return a.Compare(*b)
+}
+
 // normaliseKey turns every integer type into int64, so that the same row is
 // found whichever integer type the caller uses. A value that does not fit in
 // an int64, and any other type, stays as given.
@@ -110,22 +361,10 @@ func normaliseKey(key any) any {
 }
 
 func cloneBillable(b *cashier.Billable) cashier.Billable {
-	c := *b
-	if b.StripeID != nil {
-		v := *b.StripeID
-		c.StripeID = &v
+	return cashier.Billable{
+		StripeID:    cloneString(b.StripeID),
+		PMType:      cloneString(b.PMType),
+		PMLastFour:  cloneString(b.PMLastFour),
+		TrialEndsAt: cloneTime(b.TrialEndsAt),
 	}
-	if b.PMType != nil {
-		v := *b.PMType
-		c.PMType = &v
-	}
-	if b.PMLastFour != nil {
-		v := *b.PMLastFour
-		c.PMLastFour = &v
-	}
-	if b.TrialEndsAt != nil {
-		v := *b.TrialEndsAt
-		c.TrialEndsAt = &v
-	}
-	return c
 }

@@ -20,3 +20,9 @@ linters:
         - name: exported
     misspell:
       locale: UK
+      # Stripe's own API names use US spelling: proration_behavior, trialing,
+      # canceled. Prose stays in British English.
+      ignore-rules:
+        - behavior
+        - trialing
+        - canceled

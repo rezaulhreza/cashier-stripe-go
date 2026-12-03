@@ -37,9 +37,9 @@ func (m Migration) Run(ctx context.Context, db DB) error {
 // Run them with your own migration tool, or call [Migration.Run] once for
 // each.
 //
-// The subscriptions and subscription_items tables hold the billable's key in a
-// bigint column, so they suit integer keys. If your keys are uuid or text,
-// change that column type in your own copy of the migration.
+// The subscriptions table holds the billable's key in a column of type
+// cfg.BillableKeyType: bigint by default, or uuid or text for apps whose
+// billable keys are UUIDs or strings.
 //
 // A released migration is never edited. A later change to the schema arrives
 // as a new migration at the end of the list.
@@ -67,7 +67,7 @@ func Migrations(cfg Config) ([]Migration, error) {
 			Statements: []string{
 				fmt.Sprintf(`create table subscriptions (
 	id bigserial primary key,
-	%s bigint not null,
+	%s %s not null,
 	type varchar(255) not null,
 	stripe_id varchar(255) not null,
 	stripe_status varchar(255) not null,
@@ -77,7 +77,7 @@ func Migrations(cfg Config) ([]Migration, error) {
 	ends_at timestamp(0) without time zone null,
 	created_at timestamp(0) without time zone null,
 	updated_at timestamp(0) without time zone null
-)`, quote(fk)),
+)`, quote(fk), cfg.BillableKeyType),
 				`alter table subscriptions add constraint subscriptions_stripe_id_unique unique (stripe_id)`,
 				fmt.Sprintf(`create index %s on subscriptions (%s, stripe_status)`, quote(cfg.subscriptionsIndexName()), quote(fk)),
 			},

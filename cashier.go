@@ -23,10 +23,16 @@ const (
 // A Cashier does not change after [New] returns and is safe for concurrent use,
 // provided its [Store] is.
 type Cashier[M BillableModel] struct {
+	*engine
+	client *stripe.Client
+}
+
+// engine holds what every request needs. It is not generic, so subscriptions
+// and payments can keep a pointer to it without knowing the model type.
+type engine struct {
 	cfg      Config
 	store    Store
 	backends *stripe.Backends
-	client   *stripe.Client
 }
 
 // New builds a Cashier from cfg and store. It applies the defaults that
@@ -66,10 +72,8 @@ func New[M BillableModel](cfg Config, store Store) (*Cashier[M], error) {
 		return nil, fmt.Errorf("%w: Backends has no API backend", ErrMissingConfig)
 	}
 	return &Cashier[M]{
-		cfg:      cfg,
-		store:    store,
-		backends: backends,
-		client:   stripe.NewClient(cfg.Secret, stripe.WithBackends(backends)),
+		engine: &engine{cfg: cfg, store: store, backends: backends},
+		client: stripe.NewClient(cfg.Secret, stripe.WithBackends(backends)),
 	}, nil
 }
 
@@ -135,7 +139,7 @@ func WithStripeAccount(id string) RequestOption {
 // A *stripe.Error from Stripe is returned unchanged, so callers use errors.As.
 // Params that cannot be encoded return an error that wraps both
 // [ErrInvalidOptions] and the encoding error, and no request is sent.
-func (c *Cashier[M]) call(ctx context.Context, method, path string, params Options, v stripe.LastResponseSetter, opts ...RequestOption) error {
+func (c *engine) call(ctx context.Context, method, path string, params Options, v stripe.LastResponseSetter, opts ...RequestOption) error {
 	body, err := form.Encode(params)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidOptions, err)
