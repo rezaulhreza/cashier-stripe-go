@@ -1,0 +1,22 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+    - ineffassign
+    - errorlint
+    - revive
+    - gosec
+    - bodyclose
+    - misspell
+    - nolintlint
+  settings:
+    revive:
+      rules:
+        - name: exported
+    misspell:
+      locale: UK

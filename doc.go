@@ -1,0 +1,18 @@
+// Package cashier adds Stripe billing to a Go application. It creates and
+// updates Stripe customers for the models in your own database, opens the
+// billing portal and manages tax IDs. It does not depend on a web framework, an
+// ORM or a database driver.
+//
+// To set it up:
+//
+//  1. Embed [Billable] in the model that pays, for example a user or a team.
+//  2. Add a BillableKey method to that model so the library can find its row.
+//  3. Choose a [Store], which reads and writes the billing columns of your
+//     models.
+//  4. Build a client once at start-up with [New], passing a [Config] from
+//     [ConfigFromEnv] or [ConfigFromLookup], and the [Store].
+//
+// A [Config] holds the Stripe secret and the webhook secret. Its String,
+// GoString and LogValue methods print both as "[redacted]", so a configuration
+// that is logged or printed does not leak them.
+package cashier
