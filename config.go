@@ -67,7 +67,8 @@ type Config struct {
 	FormatCurrency func(amount int64, currency, locale string) string `json:"-"`
 
 	// Backends routes Stripe API calls. When nil, calls go to Stripe's live
-	// API. Set it to point the client at a test server.
+	// API. Set it to point the client at a test server. It usually comes from
+	// [stripe.NewBackendsWithConfig]; [New] rejects one that has no API backend.
 	Backends *stripe.Backends `json:"-"`
 }
 
