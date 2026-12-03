@@ -24,7 +24,7 @@ Not yet: webhooks, payment methods beyond the default one, invoices and checkout
 Requires Go 1.25 or later.
 
 ```bash
-go get github.com/rezaulhreza/cashier-stripe-go@v0.1.0
+go get github.com/rezaulhreza/cashier-stripe-go@v0.2.0
 ```
 
 ## Quick start
