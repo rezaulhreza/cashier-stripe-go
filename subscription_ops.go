@@ -745,7 +745,11 @@ func (s *Subscription) handlePaymentFailure(ctx context.Context, paymentMethod s
 		if !errors.As(err, &se) || se.Type != stripe.ErrorTypeCard {
 			return err
 		}
-		// A declined card leaves the payment as it was.
+		// A declined card changes the payment's status at Stripe, but the
+		// confirm call returns only the error.
+		if err := payment.Refresh(ctx); err != nil {
+			return err
+		}
 	}
 	if err := s.SyncStripeStatus(ctx); err != nil {
 		return err
