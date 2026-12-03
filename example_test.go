@@ -50,3 +50,32 @@ func ExampleFormatAmount() {
 	// $1,234.56
 	// $10
 }
+
+func ExampleCustomer_NewSubscription() {
+	store := cashiertest.NewMemoryStore()
+	store.AddBillable(int64(1))
+	fake := cashiertest.NewFakeStripe()
+	fake.AddPrice("price_monthly", "prod_app", 1000)
+	c, err := cashier.New[*User](cashier.Config{Secret: "sk_test_123", Backends: fake.Backends()}, store)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	ctx := context.Background()
+	user := &User{ID: 1, Email: "ada@example.com"}
+
+	sub, err := c.For(user).NewSubscription("default", "price_monthly").
+		TrialDays(14).
+		Create(ctx, "pm_card_visa", nil, nil)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	subscribed, err := c.For(user).Subscribed(ctx, "default")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(sub.StripeStatus, sub.OnTrial(), subscribed)
+	// Output: trialing true true
+}

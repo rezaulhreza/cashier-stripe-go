@@ -11,12 +11,13 @@ Early development, `v0`. The API can change before `v1.0`.
 Works now:
 
 - Create, update, sync and fetch the Stripe customer of a model.
+- Subscriptions: trials, quantities, several prices, swaps, cancel and resume.
 - Billing portal links and redirects.
 - Tax IDs and tax exemption checks.
 - A Postgres store on pgx, with migrations for new databases.
 - An in-process fake Stripe, so your tests never call Stripe.
 
-Not yet: subscriptions, webhooks, payment methods, invoices and checkout.
+Not yet: webhooks, payment methods beyond the default one, invoices and checkout.
 
 ## Install
 
@@ -65,11 +66,101 @@ url, err := billing.For(&user).BillingPortalURL(ctx, "https://example.com/accoun
 
 Methods that take `cashier.Options` send those values to Stripe on top of the defaults, and your values win. A `nil` value clears the field in Stripe.
 
+## Subscriptions
+
+Start a subscription with a builder. The payment method ID comes from Stripe.js in the browser:
+
+```go
+sub, err := billing.For(&user).NewSubscription("default", "price_monthly").
+	TrialDays(14).
+	Create(ctx, paymentMethodID, nil, nil)
+```
+
+Then check access where you need it:
+
+```go
+ok, err := billing.For(&user).Subscribed(ctx, "default")
+ok, err = billing.For(&user).Subscribed(ctx, "default", "price_monthly") // on this price
+ok, err = billing.For(&user).OnTrial(ctx, "default")
+```
+
+Load a subscription to change it. Each change goes to Stripe first and is then saved in your database:
+
+```go
+sub, err := billing.For(&user).Subscription(ctx, "default")
+err = sub.Swap(ctx, []string{"price_yearly"}, nil)
+err = sub.IncrementQuantity(ctx, 1)
+err = sub.NoProrate().Swap(ctx, []string{"price_basic"}, nil)
+err = sub.Cancel(ctx, nil) // ends at the end of the period
+err = sub.Resume(ctx)      // while on the grace period
+err = sub.CancelNow(ctx, nil)
+```
+
+A subscription can hold several prices. Use the `For` methods to change one of them:
+
+```go
+sub, err := billing.For(&user).NewSubscription("default", "price_seats").
+	MeteredPrice("price_api_calls").
+	Create(ctx, paymentMethodID, nil, nil)
+err = sub.UpdateQuantityFor(ctx, "price_seats", 10)
+err = sub.AddPrice(ctx, "price_support", 1, nil)
+err = sub.RemovePrice(ctx, "price_support")
+```
+
+A trial that needs no subscription, for example from sign-up, lives on the user row:
+
+```go
+end := time.Now().AddDate(0, 0, 14)
+err := billing.For(&user).SetGenericTrial(ctx, &end)
+```
+
+### Payments that need the customer
+
+When a payment needs the customer, for example for 3D Secure or after a declined card, the call saves the new state and returns a `*cashier.IncompletePaymentError`. Send the customer to confirm the payment:
+
+```go
+sub, err := builder.Create(ctx, paymentMethodID, nil, nil)
+var incomplete *cashier.IncompletePaymentError
+if errors.As(err, &incomplete) {
+	// Confirm in the browser with incomplete.Payment.ClientSecret().
+}
+```
+
+By default an incomplete or past-due subscription does not count as active. Set `Config.KeepIncompleteSubscriptionsActive` or `Config.KeepPastDueSubscriptionsActive` to change that.
+
+### Finding subscriptions
+
+`billing.Subscriptions` selects subscriptions across all users by state:
+
+```go
+subs, err := billing.Subscriptions(ctx, cashier.SubscriptionQuery{
+	Scopes: []cashier.SubscriptionScope{cashier.ScopeOnGracePeriod},
+})
+```
+
 ## Database
 
 The store reads and writes four columns on your users table: `stripe_id`, `pm_type`, `pm_last_four` and `trial_ends_at`. Table and column names are configurable in `pgxstore.Config`.
 
 For a new database, `pgxstore.Migrations` returns the SQL for these columns and the subscription tables. Run it with your migration tool, or with `Migration.Run`. If your database already has these tables, skip the migrations.
+
+The `subscriptions` and `subscription_items` tables hold each user's subscriptions. The store writes a subscription and its items in one transaction.
+
+### UUID or string keys
+
+If your users table has a `uuid` or `text` key, return it as a string from `BillableKey` and tell the migrations its type:
+
+```go
+func (u *User) BillableKey() any { return u.ID.String() }
+
+cfg := pgxstore.Config{BillableKeyType: "uuid"} // or "text"
+migrations, err := pgxstore.Migrations(cfg)
+store, err := pgxstore.New(pool, cfg)
+```
+
+The store returns the key as a string. Integer keys come back as `int64`.
+
+Every method that writes to your database expects the user's row to exist and be committed before the call, or the store must run on the same transaction.
 
 ## Testing your app
 
@@ -79,7 +170,14 @@ For a new database, `pgxstore.Migrations` returns the SQL for these columns and 
 billing, fake := cashiertest.New[*User](t, cashiertest.NewMemoryStore())
 ```
 
-The fake keeps customers, portal sessions and tax IDs in memory and returns the same errors as Stripe for unknown IDs.
+The fake keeps customers, portal sessions, tax IDs and subscriptions in memory and returns the same errors as Stripe for unknown IDs. Add the prices your tests use first:
+
+```go
+fake.AddPrice("price_monthly", "prod_app", 1000)
+sub, err := billing.For(&user).NewSubscription("default", "price_monthly").Create(ctx, "pm_card_visa", nil, nil)
+```
+
+In the fake, every payment succeeds.
 
 ## Configuration
 

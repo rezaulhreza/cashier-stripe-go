@@ -1,5 +1,6 @@
 // Package cashier adds Stripe billing to a Go application. It creates and
-// updates Stripe customers for the models in your own database, opens the
+// updates Stripe customers for the models in your own database, runs their
+// subscriptions with trials, quantities, swaps and cancellations, opens the
 // billing portal and manages tax IDs. It does not depend on a web framework, an
 // ORM or a database driver.
 //
@@ -15,6 +16,10 @@
 // Then call the methods on a handle for one model:
 //
 //	customer, err := billing.For(&user).CreateOrGetStripeCustomer(ctx, nil)
+//	sub, err := billing.For(&user).NewSubscription("default", "price_monthly").
+//		TrialDays(14).
+//		Create(ctx, paymentMethodID, nil, nil)
+//	ok, err := billing.For(&user).Subscribed(ctx, "default")
 //
 // A [Config] holds the Stripe secret and the webhook secret. Its String,
 // GoString and LogValue methods print both as "[redacted]", so a configuration
