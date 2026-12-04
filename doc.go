@@ -1,8 +1,10 @@
 // Package cashier adds Stripe billing to a Go application. It creates and
 // updates Stripe customers for the models in your own database, runs their
-// subscriptions with trials, quantities, swaps and cancellations, handles
-// Stripe webhooks, opens the billing portal and manages tax IDs. It does not depend on a web framework, an
-// ORM or a database driver.
+// subscriptions with trials, quantities, swaps and cancellations, and
+// handles Stripe webhooks. It also covers payment methods, one-off charges,
+// invoices, coupons, the customer balance, usage billing with meters, Stripe
+// Checkout, the billing portal and tax IDs. It does not depend on a web
+// framework, an ORM or a database driver.
 //
 // To set it up:
 //

@@ -12,13 +12,19 @@ Works now:
 
 - Create, update, sync and fetch the Stripe customer of a model.
 - Subscriptions: trials, quantities, several prices, swaps, cancel and resume.
+- Payment methods, one-off charges, payments and refunds.
+- Invoices: one-off items, previews, lines, taxes and payments.
+- Coupons, promotion codes and discounts.
+- The customer balance.
+- Usage billing with Stripe billing meters.
+- Stripe Checkout for one-off payments and subscriptions.
 - Webhooks: signature check, local state kept in step with Stripe, events for your own code.
 - Billing portal links and redirects.
 - Tax IDs and tax exemption checks.
 - A Postgres store on pgx, with migrations for new databases.
 - An in-process fake Stripe, so your tests never call Stripe.
 
-Not yet: payment methods beyond the default one, charges, invoices, coupons and checkout.
+Not yet: invoice PDFs.
 
 ## Install
 
@@ -139,6 +145,82 @@ subs, err := billing.Subscriptions(ctx, cashier.SubscriptionQuery{
 })
 ```
 
+## Payment methods
+
+Save a card for later with a setup intent, then make it the default:
+
+```go
+intent, err := billing.For(&user).CreateSetupIntent(ctx, nil) // pass intent.ClientSecret to Stripe.js
+pm, err := billing.For(&user).UpdateDefaultPaymentMethod(ctx, paymentMethodID)
+methods, err := billing.For(&user).PaymentMethods(ctx, "card", nil)
+err = billing.For(&user).DeletePaymentMethod(ctx, paymentMethodID)
+```
+
+## Charges
+
+```go
+payment, err := billing.For(&user).Charge(ctx, 1500, paymentMethodID, nil) // $15.00, confirmed at once
+payment, err = billing.For(&user).Pay(ctx, 1500, nil)                      // the customer pays in the browser
+refund, err := billing.For(&user).Refund(ctx, payment.PaymentIntent.ID, nil)
+```
+
+A charge that needs 3D Secure returns the payment with a `*cashier.IncompletePaymentError`, as subscriptions do.
+
+## Invoices
+
+Add one-off items and invoice them at once, or list the customer's invoices:
+
+```go
+invoice, err := billing.For(&user).InvoiceFor(ctx, "Set-up fee", 4900, nil, nil)
+invoices, err := billing.For(&user).Invoices(ctx, nil)
+next, err := billing.For(&user).UpcomingInvoice(ctx, nil)
+fmt.Println(invoice.Date().Format("2 Jan 2006"), invoice.Total(), invoice.Tax())
+```
+
+`FindInvoice` returns `cashier.ErrInvalidInvoice` for an invoice of another customer, so an invoice page can answer 403. `Invoice.ExpandDetails` loads what an invoice document shows; a PDF renderer comes later.
+
+## Coupons and discounts
+
+```go
+err := billing.For(&user).ApplyCoupon(ctx, "coupon_spring")          // the primary subscription
+err = billing.For(&user).ApplyPromotionCode(ctx, promoID, "premium") // one subscription type
+code, err := billing.For(&user).FindActivePromotionCode(ctx, "SPRING", nil)
+discount, err := sub.Discount(ctx)
+```
+
+## Customer balance
+
+```go
+tx, err := billing.For(&user).CreditBalance(ctx, 500, "Goodwill credit", nil)
+balance, err := billing.For(&user).Balance(ctx) // "-$5.00"
+```
+
+Stripe takes the credit off the next invoices.
+
+## Usage billing
+
+Metered prices bill the usage that a Stripe billing meter counts. Report usage on the subscription:
+
+```go
+event, err := sub.ReportUsageFor(ctx, "price_api_calls", 15, time.Time{})
+usage, err := sub.UsageRecordsFor(ctx, "price_api_calls", nil)
+```
+
+## Checkout
+
+Stripe Checkout hosts the payment page. Create a session and redirect with 303:
+
+```go
+checkout, err := billing.For(&user).Checkout(ctx, []cashier.Options{{"price": "price_tshirt", "quantity": 2}},
+	cashier.Options{"success_url": "https://example.com/done", "cancel_url": "https://example.com/cart"}, nil)
+if err != nil {
+	return err
+}
+return checkout.Redirect(w, r)
+```
+
+`NewSubscription(...).Checkout(ctx, sessionOpts, nil)` starts a subscription the same way, `CheckoutCharge` sells a one-off amount, and `billing.GuestCheckout()` serves visitors without an account. With `ui_mode` set to `embedded`, pass `checkout.Session.ClientSecret` to Stripe.js instead.
+
 ## Webhooks
 
 Stripe tells your app about changes that happen outside it: a renewal that fails, a subscription changed in the dashboard, a card the bank replaced. The webhook handler keeps your database in step.
@@ -252,14 +334,14 @@ Every method that writes to your database expects the user's row to exist and be
 billing, fake := cashiertest.New[*User](t, cashiertest.NewMemoryStore())
 ```
 
-The fake keeps customers, portal sessions, tax IDs and subscriptions in memory and returns the same errors as Stripe for unknown IDs. Add the prices your tests use first:
+The fake keeps customers, payment methods, payments, subscriptions, invoices, coupons, balances, meter events and Checkout sessions in memory, and returns the same errors as Stripe for unknown IDs. Add the prices and coupons your tests use first:
 
 ```go
 fake.AddPrice("price_monthly", "prod_app", 1000)
 sub, err := billing.For(&user).NewSubscription("default", "price_monthly").Create(ctx, "pm_card_visa", nil, nil)
 ```
 
-In the fake, every payment succeeds.
+In the fake, payments succeed, except with the test payment methods `pm_card_chargeDeclined` and `pm_card_threeDSecure2Required`.
 
 To test your webhook route, sign the body with stripe-go's `webhook.GenerateTestSignedPayload` and the same secret as `Config.WebhookSecret`.
 
