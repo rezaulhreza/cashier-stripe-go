@@ -25,15 +25,10 @@ func newPayment(e *engine, pi *stripe.PaymentIntent) *Payment {
 // Amount returns the amount as text in the payment's currency, for example
 // "$10.00". It uses Config.FormatCurrency when that is set.
 func (p *Payment) Amount() string {
-	currency := string(p.PaymentIntent.Currency)
-	if p.e != nil && p.e.cfg.FormatCurrency != nil {
-		return p.e.cfg.FormatCurrency(p.RawAmount(), currency, p.e.cfg.CurrencyLocale)
+	if p.e == nil {
+		return FormatAmount(p.RawAmount(), string(p.PaymentIntent.Currency), defaultCurrencyLocale)
 	}
-	locale := defaultCurrencyLocale
-	if p.e != nil {
-		locale = p.e.cfg.CurrencyLocale
-	}
-	return FormatAmount(p.RawAmount(), currency, locale)
+	return p.e.formatAmount(p.RawAmount(), string(p.PaymentIntent.Currency))
 }
 
 // RawAmount returns the amount in the currency's smallest unit.

@@ -2,10 +2,13 @@ package cashiertest
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stripe/stripe-go/v87"
 )
 
 // testCards maps the name in a Stripe test payment method ID, such as
@@ -153,4 +156,161 @@ func limitOf[T any](p map[string]any, data []T) []T {
 		}
 	}
 	return data
+}
+
+// Test payment method IDs that make a confirmation fail, as at Stripe.
+const (
+	declinedPaymentMethod = "pm_card_chargeDeclined"
+	threeDSPaymentMethod  = "pm_card_threeDSecure2Required"
+)
+
+// newPaymentIntent stores a payment intent for amount without confirming it.
+func (f *FakeStripe) newPaymentIntent(amount int64, currency, customerID string) map[string]any {
+	f.paymentSeq++
+	id := fmt.Sprintf("pi_fake_%d", f.paymentSeq)
+	pi := map[string]any{
+		"id": id, "object": "payment_intent", "amount": amount, "currency": currency, "created": time.Now().Unix(),
+		"livemode": false, "client_secret": id + "_secret_fake", "status": "requires_payment_method",
+		"capture_method": "automatic", "metadata": map[string]any{},
+	}
+	if customerID != "" {
+		pi["customer"] = customerID
+	}
+	f.paymentIntents[id] = pi
+	return pi
+}
+
+func (f *FakeStripe) createPaymentIntent(p map[string]any) (any, error) {
+	amount, err := strconv.ParseInt(stringParam(p, "amount"), 10, 64)
+	if err != nil {
+		return nil, missingParam("amount")
+	}
+	currency := stringParam(p, "currency")
+	if currency == "" {
+		return nil, missingParam("currency")
+	}
+	customerID := stringParam(p, "customer")
+	if customerID != "" {
+		if _, err := f.customer(customerID); err != nil {
+			return nil, err
+		}
+	}
+	pi := f.newPaymentIntent(amount, strings.ToLower(currency), customerID)
+	for _, k := range []string{"automatic_payment_methods", "metadata", "description", "capture_method"} {
+		if v, ok := p[k]; ok {
+			pi[k] = v
+		}
+	}
+	if enabled, _ := pi["automatic_payment_methods"].(map[string]any); enabled != nil {
+		pi["automatic_payment_methods"] = map[string]any{"enabled": enabled["enabled"] == "true"}
+	}
+	if types, ok := p["payment_method_types"]; ok {
+		pi["payment_method_types"] = localeList(types)
+	}
+	if pm := stringParam(p, "payment_method"); pm != "" {
+		pi["payment_method"] = pm
+		pi["status"] = "requires_confirmation"
+	}
+	if stringParam(p, "confirm") == "true" {
+		return pi, f.confirmPaymentIntent(pi, p)
+	}
+	return pi, nil
+}
+
+// confirmPaymentIntent confirms pi with its payment method. A declined test
+// card returns a card error and leaves the payment needing a new payment
+// method; a 3D Secure test card leaves it needing the customer's action.
+func (f *FakeStripe) confirmPaymentIntent(pi, p map[string]any) error {
+	if pm := stringParam(p, "payment_method"); pm != "" {
+		pi["payment_method"] = pm
+	}
+	pm, _ := pi["payment_method"].(string)
+	if pm == "" {
+		return missingParam("payment_method")
+	}
+	if _, err := f.paymentMethod(pm); err != nil {
+		return err
+	}
+	switch pm {
+	case declinedPaymentMethod:
+		pi["status"] = "requires_payment_method"
+		e := apiError(http.StatusPaymentRequired, stripe.ErrorTypeCard, stripe.ErrorCodeCardDeclined, "Your card was declined.")
+		e.PaymentIntent = &stripe.PaymentIntent{ID: pi["id"].(string)}
+		return e
+	case threeDSPaymentMethod:
+		pi["status"] = "requires_action"
+		pi["next_action"] = map[string]any{"type": "use_stripe_sdk"}
+	default:
+		if pi["capture_method"] == "manual" {
+			pi["status"] = "requires_capture"
+		} else {
+			pi["status"] = "succeeded"
+			pi["amount_received"] = pi["amount"]
+		}
+	}
+	return nil
+}
+
+func (f *FakeStripe) paymentIntent(id string) (map[string]any, error) {
+	pi, ok := f.paymentIntents[id]
+	if !ok {
+		return nil, notFound("payment_intent", id)
+	}
+	return pi, nil
+}
+
+func (f *FakeStripe) paymentIntentAction(id, action string, p map[string]any) (any, error) {
+	pi, err := f.paymentIntent(id)
+	if err != nil {
+		return nil, err
+	}
+	switch action {
+	case "confirm":
+		return pi, f.confirmPaymentIntent(pi, p)
+	case "capture":
+		if pi["status"] != "requires_capture" {
+			return nil, invalidRequest("This PaymentIntent could not be captured because it has a status of " + pi["status"].(string) + ".")
+		}
+		pi["status"], pi["amount_received"] = "succeeded", pi["amount"]
+	case "cancel":
+		if pi["status"] == "succeeded" || pi["status"] == "canceled" {
+			return nil, invalidRequest("You cannot cancel this PaymentIntent because it has a status of " + pi["status"].(string) + ".")
+		}
+		pi["status"] = "canceled"
+	default:
+		return nil, unsupported(http.MethodPost, "/v1/payment_intents/"+id+"/"+action)
+	}
+	return pi, nil
+}
+
+// createRefund refunds a succeeded payment intent, in full unless the
+// request sets an amount.
+func (f *FakeStripe) createRefund(p map[string]any) (any, error) {
+	id := stringParam(p, "payment_intent")
+	if id == "" {
+		return nil, missingParam("payment_intent")
+	}
+	pi, err := f.paymentIntent(id)
+	if err != nil {
+		return nil, err
+	}
+	if pi["status"] != "succeeded" {
+		return nil, invalidRequest("This PaymentIntent does not have a successful charge to refund.")
+	}
+	amount := pi["amount"].(int64)
+	if s := stringParam(p, "amount"); s != "" {
+		if amount, err = strconv.ParseInt(s, 10, 64); err != nil {
+			return nil, invalidRequest("Invalid integer: " + s)
+		}
+	}
+	f.refundSeq++
+	return map[string]any{
+		"id": fmt.Sprintf("re_fake_%d", f.refundSeq), "object": "refund", "amount": amount,
+		"currency": pi["currency"], "payment_intent": id, "status": "succeeded", "created": time.Now().Unix(),
+	}, nil
+}
+
+func stringParam(p map[string]any, key string) string {
+	s, _ := p[key].(string)
+	return s
 }

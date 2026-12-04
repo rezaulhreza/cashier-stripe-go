@@ -37,20 +37,27 @@ type Request struct {
 // concurrent use.
 //
 // The fake answers the endpoints that the library's customer, billing
-// portal, tax ID, payment method and subscription methods use. Any other
+// portal, tax ID, payment method, charge and subscription methods use. Any other
 // request returns [ErrUnsupportedRequest]. Customer IDs are cus_fake_1,
 // cus_fake_2 and so on; tax IDs are txi_fake_<n>, setup intents
-// seti_fake_<n>, subscriptions sub_fake_<n> and items si_fake_<n>.
+// seti_fake_<n>, payment intents pi_fake_<n>, refunds re_fake_<n>,
+// subscriptions sub_fake_<n> and items si_fake_<n>.
 //
 // Add prices with [FakeStripe.AddPrice] or [FakeStripe.AddMeteredPrice]
 // before a subscription uses them. Every payment method ID that starts with
 // "pm_" exists: pm_card_mastercard and pm_card_amex are cards of that brand,
 // and any other is a Visa card ending in 4242. Unlike Stripe, attaching
 // keeps the ID. Payment methods list in the reverse order of attaching, and
-// detaching the default payment method removes it as the default. Payments
-// always succeed: a subscription is "trialing" while its trial_end is in the
-// future and "active" otherwise, and it has no invoices. A setup intent stays
-// "requires_payment_method".
+// detaching the default payment method removes it as the default. A setup
+// intent stays "requires_payment_method".
+//
+// A payment intent that is confirmed succeeds, or waits for capture with
+// capture_method "manual". Two test payment methods behave as at Stripe:
+// pm_card_chargeDeclined returns a declined-card error and leaves the payment
+// needing a new payment method, and pm_card_threeDSecure2Required leaves it
+// needing the customer's action. A refund needs a succeeded payment intent.
+// Subscriptions never need a payment: one is "trialing" while its trial_end
+// is in the future and "active" otherwise, and it has no invoices.
 //
 // A customer read expands invoice_settings.default_payment_method when the
 // request asks for it. A customer stores these parameters: name, email, phone, description, address,
@@ -70,6 +77,7 @@ type FakeStripe struct {
 	subItems        map[string][]map[string]any
 	setupIntents    map[string]map[string]any
 	attachOrder     map[string]int
+	paymentIntents  map[string]map[string]any
 	customerSeq     int
 	taxIDSeq        int
 	sessionSeq      int
@@ -77,6 +85,8 @@ type FakeStripe struct {
 	itemSeq         int
 	setupIntentSeq  int
 	attachSeq       int
+	paymentSeq      int
+	refundSeq       int
 	requests        []Request
 }
 
@@ -94,6 +104,7 @@ func NewFakeStripe() *FakeStripe {
 		subItems:       make(map[string][]map[string]any),
 		setupIntents:   make(map[string]map[string]any),
 		attachOrder:    make(map[string]int),
+		paymentIntents: make(map[string]map[string]any),
 	}
 }
 
@@ -228,6 +239,14 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.createSetupIntent(p)
 	case seg[1] == "setup_intents" && len(seg) == 3 && method == http.MethodGet:
 		return f.setupIntent(seg[2])
+	case seg[1] == "payment_intents" && len(seg) == 2 && method == http.MethodPost:
+		return f.createPaymentIntent(p)
+	case seg[1] == "payment_intents" && len(seg) == 3 && method == http.MethodGet:
+		return f.paymentIntent(seg[2])
+	case seg[1] == "payment_intents" && len(seg) == 4 && method == http.MethodPost:
+		return f.paymentIntentAction(seg[2], seg[3], p)
+	case seg[1] == "refunds" && len(seg) == 2 && method == http.MethodPost:
+		return f.createRefund(p)
 	case seg[1] == "subscriptions" && len(seg) == 2 && method == http.MethodPost:
 		return f.createSubscription(p)
 	case seg[1] == "subscriptions" && len(seg) == 3 && method == http.MethodGet:

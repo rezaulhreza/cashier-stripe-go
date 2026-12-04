@@ -81,3 +81,15 @@ func (a *account) updateStripeCustomer(ctx context.Context, opts Options) (*stri
 	}
 	return &updated, nil
 }
+
+// formatAmount formats amount in currency with the configured formatter and
+// locale. An empty currency means Config.Currency.
+func (e *engine) formatAmount(amount int64, currency string) string {
+	if currency == "" {
+		currency = e.cfg.Currency
+	}
+	if e.cfg.FormatCurrency != nil {
+		return e.cfg.FormatCurrency(amount, currency, e.cfg.CurrencyLocale)
+	}
+	return FormatAmount(amount, currency, e.cfg.CurrencyLocale)
+}
