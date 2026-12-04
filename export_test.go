@@ -26,3 +26,8 @@ func NewInvoice[M BillableModel](cu *Customer[M], inv *stripe.Invoice) (*Invoice
 func NewInvoiceLineItem(inv *Invoice, li *stripe.InvoiceLineItem) *InvoiceLineItem {
 	return &InvoiceLineItem{LineItem: li, inv: inv}
 }
+
+// NewBalanceTransaction wraps tx as a balance transaction of cu's customer.
+func NewBalanceTransaction[M BillableModel](cu *Customer[M], tx *stripe.CustomerBalanceTransaction) (*CustomerBalanceTransaction, error) {
+	return cu.account().newBalanceTransaction(tx)
+}

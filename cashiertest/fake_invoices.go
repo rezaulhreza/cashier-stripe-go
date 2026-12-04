@@ -347,7 +347,7 @@ func (f *FakeStripe) finalize(inv map[string]any) {
 	inv["starting_balance"], inv["ending_balance"] = balance, ending
 	inv["amount_due"], inv["amount_remaining"] = due, due
 	if c != nil && balance != ending {
-		c["balance"] = ending
+		f.addBalanceTransaction(c, ending-balance, inv["currency"].(string), "applied_to_invoice", "", inv["id"].(string))
 	}
 	inv["status"] = "open"
 	inv["number"] = fmt.Sprintf("FAKE-%04d", f.invoiceSeq)

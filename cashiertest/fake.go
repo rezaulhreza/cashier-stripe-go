@@ -37,8 +37,8 @@ type Request struct {
 // concurrent use.
 //
 // The fake answers the endpoints that the library's customer, billing
-// portal, tax ID, payment method, charge, subscription, invoice and
-// discount methods use. Any other
+// portal, tax ID, payment method, charge, subscription, invoice, discount
+// and balance methods use. Any other
 // request returns [ErrUnsupportedRequest]. Customer IDs are cus_fake_1,
 // cus_fake_2 and so on; tax IDs are txi_fake_<n>, setup intents
 // seti_fake_<n>, payment intents pi_fake_<n>, refunds re_fake_<n>,
@@ -77,6 +77,10 @@ type Request struct {
 // subscription they change no invoice. Discounts come as IDs unless the
 // request expands them.
 //
+// Balance transactions change the customer's balance, and finalising an
+// invoice applies the balance and records the change as an
+// "applied_to_invoice" transaction.
+//
 // A customer read expands invoice_settings.default_payment_method when the
 // request asks for it. A customer stores these parameters: name, email, phone, description, address,
 // metadata, preferred_locales, tax_exempt and invoice_settings. The fake records every other
@@ -103,6 +107,7 @@ type FakeStripe struct {
 	coupons           map[string]map[string]any
 	promotionCodes    map[string]map[string]any
 	discounts         map[string]map[string]any
+	balanceTxs        map[string][]map[string]any
 	customerSeq       int
 	taxIDSeq          int
 	sessionSeq        int
@@ -118,6 +123,7 @@ type FakeStripe struct {
 	lineSeq           int
 	invoicePaymentSeq int
 	discountSeq       int
+	balanceTxSeq      int
 	requests          []Request
 }
 
@@ -142,6 +148,7 @@ func NewFakeStripe() *FakeStripe {
 		coupons:         make(map[string]map[string]any),
 		promotionCodes:  make(map[string]map[string]any),
 		discounts:       make(map[string]map[string]any),
+		balanceTxs:      make(map[string][]map[string]any),
 	}
 }
 
@@ -250,6 +257,10 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.customerView(seg[2], p)
 	case seg[1] == "customers" && len(seg) == 3 && method == http.MethodPost:
 		return f.updateCustomer(seg[2], p)
+	case seg[1] == "customers" && len(seg) == 4 && seg[3] == "balance_transactions" && method == http.MethodPost:
+		return f.createBalanceTransaction(seg[2], p)
+	case seg[1] == "customers" && len(seg) == 4 && seg[3] == "balance_transactions" && method == http.MethodGet:
+		return f.listBalanceTransactions(seg[2], p)
 	case seg[1] == "customers" && len(seg) == 4 && seg[3] == "tax_ids" && method == http.MethodPost:
 		return f.createTaxID(seg[2], p)
 	case seg[1] == "customers" && len(seg) == 4 && seg[3] == "tax_ids" && method == http.MethodGet:
@@ -342,6 +353,7 @@ func (f *FakeStripe) createCustomer(p map[string]any) any {
 		"created":    time.Now().Unix(),
 		"livemode":   false,
 		"tax_exempt": "none",
+		"balance":    int64(0),
 	}
 	applyCustomer(c, p)
 	f.customers[c["id"].(string)] = c
