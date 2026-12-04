@@ -213,16 +213,7 @@ func (f *FakeStripe) applyInvoice(inv, p map[string]any) {
 		}
 	}
 	if md, ok := p["metadata"].(map[string]any); ok {
-		merged, _ := inv["metadata"].(map[string]any)
-		merged = maps.Clone(merged)
-		for k, v := range md {
-			if v == "" {
-				delete(merged, k)
-			} else {
-				merged[k] = v
-			}
-		}
-		inv["metadata"] = merged
+		inv["metadata"] = mergeMetadata(asMap(inv["metadata"]), md)
 	}
 	if days, err := strconv.ParseInt(stringParam(p, "days_until_due"), 10, 64); err == nil {
 		inv["due_date"] = inv["created"].(int64) + days*24*60*60
@@ -643,4 +634,21 @@ func defaultString(s, fallback string) string {
 // expandList returns the values of expand[0], expand[1] and so on.
 func expandList(p map[string]any) []string {
 	return localeList(p["expand"])
+}
+
+// mergeMetadata returns old with the sent keys set, as Stripe merges
+// metadata. A key sent with an empty value is removed.
+func mergeMetadata(old, sent map[string]any) map[string]any {
+	merged := maps.Clone(old)
+	if merged == nil {
+		merged = map[string]any{}
+	}
+	for k, v := range sent {
+		if v == "" {
+			delete(merged, k)
+		} else {
+			merged[k] = v
+		}
+	}
+	return merged
 }

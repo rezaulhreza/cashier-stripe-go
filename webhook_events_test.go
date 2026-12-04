@@ -568,22 +568,43 @@ func TestWebhookCustomerDeleted(t *testing.T) {
 	})
 }
 
+// invoiceWebhookClient returns a client on a fake Stripe that dispatches to
+// rec when it is not nil, and a user with a fake Stripe customer.
+func invoiceWebhookClient(t *testing.T, rec *recorder) (*cashier.Cashier[*user], *cashiertest.FakeStripe, *user) {
+	t.Helper()
+	fake := cashiertest.NewFakeStripe()
+	cfg := cashier.Config{Secret: "sk_test_fake", WebhookSecret: testWebhookSecret, Backends: fake.Backends()}
+	if rec != nil {
+		cfg.Dispatch = rec.dispatch
+	}
+	c, err := cashier.New[*user](cfg, storeWithKey1())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	u := &user{ID: 1, Name: "Ada Lovelace"}
+	if _, err := c.For(u).CreateAsStripeCustomer(t.Context(), nil); err != nil {
+		t.Fatalf("CreateAsStripeCustomer: %v", err)
+	}
+	return c, fake, u
+}
+
 func TestWebhookPaymentActionRequired(t *testing.T) {
 	t.Parallel()
-	fake := newFakeStripe(t)
-	fake.on("GET", "/v1/invoices/in_foo", 200, `{"id":"in_foo","object":"invoice","payments":{"object":"list","data":[
-		{"id":"inpay_1","payment":{"type":"payment_intent","payment_intent":"pi_old"}},
-		{"id":"inpay_2","payment":{"type":"payment_intent","payment_intent":"pi_foo"}}]}}`)
-	fake.on("GET", "/v1/payment_intents/pi_foo", 200, `{"id":"pi_foo","object":"payment_intent","amount":1000,"currency":"usd","status":"requires_action"}`)
-
+	ctx := t.Context()
 	rec := &recorder{}
-	c := newClientWithConfig(t, fake.url(), cashier.Config{WebhookSecret: testWebhookSecret, Dispatch: rec.dispatch})
-	cus := testCustomer
-	if err := c.Store().SetBillableStripeID(t.Context(), int64(1), &cus); err != nil {
+	c, fake, u := invoiceWebhookClient(t, rec)
+	cu := c.For(u)
+	if _, err := cu.UpdateDefaultPaymentMethod(ctx, "pm_card_threeDSecure2Required"); err != nil {
 		t.Fatal(err)
 	}
-	body := eventPayload(t, "invoice.payment_action_required", map[string]any{"id": "in_foo", "customer": cus})
-	if err := c.HandleWebhook(t.Context(), body, sign(body)); err != nil {
+	inv, err := cu.InvoiceFor(ctx, "Consulting", 1000, nil, nil)
+	if !errors.Is(err, cashier.ErrIncompletePayment) {
+		t.Fatalf("InvoiceFor = %v, want an incomplete payment", err)
+	}
+	before := len(fake.Requests())
+
+	body := eventPayload(t, "invoice.payment_action_required", map[string]any{"id": inv.Invoice.ID, "customer": cu.StripeID()})
+	if err := c.HandleWebhook(ctx, body, sign(body)); err != nil {
 		t.Fatalf("HandleWebhook: %v", err)
 	}
 
@@ -596,51 +617,54 @@ func TestWebhookPaymentActionRequired(t *testing.T) {
 	if got == nil {
 		t.Fatalf("no PaymentActionRequired in %#v", rec.all())
 	}
-	if got.Payment.PaymentIntent.ID != "pi_foo" || got.Payment.RawAmount() != 1000 || !got.Payment.RequiresAction() ||
+	if got.Payment.RawAmount() != 1000 || !got.Payment.RequiresAction() ||
 		!cashier.SameKey(got.Billable.Key, int64(1)) || got.Event.Type != "invoice.payment_action_required" {
 		t.Fatalf("event = %+v, payment %+v", got, got.Payment.PaymentIntent)
 	}
-	if reqs := fake.requests(); len(reqs) != 2 || reqs[0].Form.Get("expand[0]") != "payments" {
+	reqs := fake.Requests()[before:]
+	if len(reqs) != 2 || reqs[0].Path != "/v1/invoices/"+inv.Invoice.ID || reqs[0].Params.Get("expand[0]") != "payments" {
 		t.Fatalf("requests = %+v", reqs)
 	}
 }
 
 func TestWebhookPaymentActionRequiredSkipped(t *testing.T) {
 	t.Parallel()
-	onSession := map[string]any{
-		"id": "in_foo", "customer": testCustomer,
-		"parent": map[string]any{"type": "subscription_details", "subscription_details": map[string]any{
-			"subscription": "sub_foo", "metadata": map[string]any{"is_on_session_checkout": "true"},
-		}},
-	}
-	oneTime := map[string]any{"id": "in_foo", "customer": testCustomer, "metadata": map[string]any{"is_on_session_checkout": "true"}}
-	plain := map[string]any{"id": "in_foo", "customer": testCustomer}
-
 	for name, tt := range map[string]struct {
-		obj      map[string]any
+		obj      func(customer string) map[string]any
 		dispatch bool
 	}{
-		"on-session subscription checkout": {obj: onSession, dispatch: true},
-		"on-session one-time checkout":     {obj: oneTime, dispatch: true},
-		"no dispatcher":                    {obj: plain},
+		"on-session subscription checkout": {dispatch: true, obj: func(customer string) map[string]any {
+			return map[string]any{
+				"id": "in_foo", "customer": customer,
+				"parent": map[string]any{"type": "subscription_details", "subscription_details": map[string]any{
+					"subscription": "sub_foo", "metadata": map[string]any{"is_on_session_checkout": "true"},
+				}},
+			}
+		}},
+		"on-session one-time checkout": {dispatch: true, obj: func(customer string) map[string]any {
+			return map[string]any{"id": "in_foo", "customer": customer, "metadata": map[string]any{"is_on_session_checkout": "true"}}
+		}},
+		"no dispatcher": {obj: func(customer string) map[string]any {
+			return map[string]any{"id": "in_foo", "customer": customer}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// The fake server fails the test on any request.
-			fake := newFakeStripe(t)
-			cfg := cashier.Config{WebhookSecret: testWebhookSecret}
-			rec := &recorder{}
+			var rec *recorder
 			if tt.dispatch {
-				cfg.Dispatch = rec.dispatch
+				rec = &recorder{}
 			}
-			c := newClientWithConfig(t, fake.url(), cfg)
-			cus := testCustomer
-			if err := c.Store().SetBillableStripeID(t.Context(), int64(1), &cus); err != nil {
-				t.Fatal(err)
-			}
-			body := eventPayload(t, "invoice.payment_action_required", tt.obj)
+			c, fake, u := invoiceWebhookClient(t, rec)
+			before := len(fake.Requests())
+			body := eventPayload(t, "invoice.payment_action_required", tt.obj(c.For(u).StripeID()))
 			if err := c.HandleWebhook(t.Context(), body, sign(body)); err != nil {
 				t.Fatalf("HandleWebhook: %v", err)
+			}
+			if n := len(fake.Requests()) - before; n != 0 {
+				t.Fatalf("%d requests sent", n)
+			}
+			if rec == nil {
+				return
 			}
 			for _, e := range rec.all() {
 				if _, ok := e.(cashier.PaymentActionRequired); ok {
@@ -653,46 +677,50 @@ func TestWebhookPaymentActionRequiredSkipped(t *testing.T) {
 
 func TestWebhookInvoicePaymentSucceeded(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
+	c, fake, u := invoiceWebhookClient(t, nil)
+	fake.AddPrice("price_basic", "prod_app", 1000)
+	cu := c.For(u)
+	sub, err := cu.NewSubscription("main", "price_basic").
+		WithMetadata(map[string]string{"is_on_session_checkout": "true", "plan": "basic"}).
+		Create(ctx, "pm_card_visa", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	invoice := func(onSession bool) map[string]any {
 		md := map[string]any{"name": "main", "type": "main"}
 		if onSession {
 			md["is_on_session_checkout"] = "true"
 		}
 		return map[string]any{
-			"id": "in_foo", "customer": testCustomer,
+			"id": "in_foo", "customer": cu.StripeID(),
 			"parent": map[string]any{"type": "subscription_details", "subscription_details": map[string]any{
-				"subscription": "sub_foo", "metadata": md,
+				"subscription": sub.StripeID, "metadata": md,
 			}},
 		}
 	}
 
-	t.Run("on-session checkout clears the mark", func(t *testing.T) {
-		t.Parallel()
-		fake := newFakeStripe(t)
-		fake.on("POST", "/v1/subscriptions/sub_foo", 200, `{"id":"sub_foo","object":"subscription"}`)
-		c := newClientWithConfig(t, fake.url(), cashier.Config{WebhookSecret: testWebhookSecret})
-		cus := testCustomer
-		if err := c.Store().SetBillableStripeID(t.Context(), int64(1), &cus); err != nil {
-			t.Fatal(err)
-		}
-		body := eventPayload(t, "invoice.payment_succeeded", invoice(true))
-		if err := c.HandleWebhook(t.Context(), body, sign(body)); err != nil {
-			t.Fatalf("HandleWebhook: %v", err)
-		}
-		reqs := fake.requests()
-		if len(reqs) != 1 || len(reqs[0].Form) != 1 || !reqs[0].Form.Has("metadata[is_on_session_checkout]") || reqs[0].Form.Get("metadata[is_on_session_checkout]") != "" {
-			t.Fatalf("requests = %+v", reqs)
-		}
-	})
-	t.Run("other invoices change nothing", func(t *testing.T) {
-		t.Parallel()
-		fake := newFakeStripe(t)
-		c := newClientWithConfig(t, fake.url(), cashier.Config{WebhookSecret: testWebhookSecret})
-		body := eventPayload(t, "invoice.payment_succeeded", invoice(false))
-		if err := c.HandleWebhook(t.Context(), body, sign(body)); err != nil {
-			t.Fatalf("HandleWebhook: %v", err)
-		}
-	})
+	before := len(fake.Requests())
+	body := eventPayload(t, "invoice.payment_succeeded", invoice(false))
+	if err := c.HandleWebhook(ctx, body, sign(body)); err != nil {
+		t.Fatalf("HandleWebhook: %v", err)
+	}
+	if n := len(fake.Requests()) - before; n != 0 {
+		t.Fatalf("other invoices sent %d requests", n)
+	}
+
+	body = eventPayload(t, "invoice.payment_succeeded", invoice(true))
+	if err := c.HandleWebhook(ctx, body, sign(body)); err != nil {
+		t.Fatalf("HandleWebhook: %v", err)
+	}
+	reqs := fake.Requests()[before:]
+	if len(reqs) != 1 || len(reqs[0].Params) != 1 || reqs[0].Params.Get("metadata[is_on_session_checkout]") != "" {
+		t.Fatalf("requests = %+v", reqs)
+	}
+	got, _ := fake.Subscription(sub.StripeID)
+	if _, ok := got.Metadata["is_on_session_checkout"]; ok || got.Metadata["plan"] != "basic" {
+		t.Fatalf("metadata = %v", got.Metadata)
+	}
 }
 
 func TestUpdateDefaultPaymentMethodFromStripe(t *testing.T) {

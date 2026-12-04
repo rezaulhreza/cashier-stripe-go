@@ -156,7 +156,7 @@ func (f *FakeStripe) applySubscription(s, p map[string]any) {
 		}
 	}
 	if md, ok := p["metadata"].(map[string]any); ok {
-		s["metadata"] = md
+		s["metadata"] = mergeMetadata(asMap(s["metadata"]), md)
 	}
 	for _, k := range []string{"collection_method", "description"} {
 		if v, ok := p[k].(string); ok {
