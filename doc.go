@@ -1,21 +1,27 @@
-// Package cashier adds Stripe billing to a Go application. It creates and
-// updates Stripe customers for the models in your own database, runs their
-// subscriptions with trials, quantities, swaps and cancellations, and
-// handles Stripe webhooks. It also covers payment methods, one-off charges,
-// invoices, coupons, the customer balance, usage billing with meters, Stripe
-// Checkout, the billing portal and tax IDs. It does not depend on a web
-// framework, an ORM or a database driver.
+// Package cashier adds Stripe billing to a Go application: customers,
+// payment methods, charges, subscriptions, usage billing, invoices, coupons,
+// taxes, the customer balance, Stripe Checkout, the billing portal and
+// webhooks.
 //
-// To set it up:
+// It works in any framework. The package imports only the standard library
+// and stripe-go, and its HTTP parts are plain [net/http.Handler] values.
+//
+// It keeps your existing billing tables: four columns on the table of the
+// model that pays (stripe_id, pm_type, pm_last_four, trial_ends_at) and the
+// subscriptions and subscription_items tables. A [Store] reads and writes
+// them; the pgxstore package is the store for Postgres.
+//
+// # Set-up
 //
 //  1. Embed [Billable] in the model that pays, for example a user or a team.
 //  2. Add a BillableKey method to that model so the library can find its row.
-//  3. Choose a [Store], which reads and writes the billing columns of your
-//     models. For Postgres, use pgxstore.New from the pgxstore package.
-//  4. Build a client once at start-up with [New], passing a [Config] from
-//     [ConfigFromEnv] or [ConfigFromLookup], and the [Store].
+//     Optional methods such as StripeName and StripeEmail, listed at
+//     [StripeNamer], supply the customer's details.
+//  3. Choose a [Store], such as pgxstore.New.
+//  4. Build a [Cashier] once at start-up with [New], passing a [Config] from
+//     [ConfigFromEnv] or [ConfigFromLookup], and the store.
 //
-// Then call the methods on a handle for one model:
+// Then call the methods on a [Customer], the handle for one model:
 //
 //	customer, err := billing.For(&user).CreateOrGetStripeCustomer(ctx, nil)
 //	sub, err := billing.For(&user).NewSubscription("default", "price_monthly").
@@ -23,16 +29,45 @@
 //		Create(ctx, paymentMethodID, nil, nil)
 //	ok, err := billing.For(&user).Subscribed(ctx, "default")
 //
-// To keep your database in step with changes made at Stripe, mount
-// [Cashier.WebhookHandler] on a POST route, or call [Cashier.HandleWebhook]
-// with the raw body and the Stripe-Signature header. Config.Dispatch
-// receives the webhook events, and [Cashier.OnWebhook] adds handlers for
-// more event types. [CreateWebhookEndpoint] and the stripe-webhook command
-// create the endpoint at Stripe.
+// # Main types
 //
-// When a payment needs the customer, for example for 3D Secure, send them to
-// the payment page that [Cashier.PaymentHandler] serves; the address comes
-// from [Payment.ConfirmationURL].
+//   - [Customer]: the Stripe customer, payment methods, charges, invoices,
+//     discounts, tax IDs, the balance, meter events and Checkout.
+//   - [SubscriptionBuilder] and [Subscription]: trials, quantities, swaps,
+//     several prices, metered prices, cancel and resume.
+//   - [Payment]: a payment intent, with [IncompletePaymentError] when it needs
+//     the customer.
+//   - [Invoice] and [InvoiceLineItem]: totals, taxes, discounts and payments.
+//     The invoicepdf package renders an invoice as a PDF.
+//   - [Checkout] and [CheckoutBuilder]: Stripe Checkout sessions.
+//   - [Coupon], [Discount] and [PromotionCode].
+//
+// Methods that take [Options] send those values to Stripe on top of the
+// defaults, and your values win.
+//
+// # HTTP
+//
+// [Cashier.WebhookHandler] checks the signature of Stripe webhooks and keeps
+// your database in step; mount it on a POST route, or call
+// [Cashier.HandleWebhook] with the raw body. Config.Dispatch receives the
+// webhook events, and [Cashier.OnWebhook] adds handlers for more event types.
+// [CreateWebhookEndpoint] and the stripe-webhook command create the endpoint
+// at Stripe.
+//
+// [Cashier.PaymentHandler] serves the page where a customer completes a
+// payment that needs them, for example for 3D Secure; the link comes from
+// [Payment.ConfirmationURL].
+//
+// # Errors
+//
+// Errors that the package creates wrap a sentinel such as [ErrInvalidCustomer]
+// or [ErrIncompletePayment], for [errors.Is]. Errors from Stripe are a
+// *stripe.Error.
+//
+// # Testing
+//
+// The cashiertest package has a fake Stripe and a memory store, so tests of
+// your app need neither the network nor a database.
 //
 // A [Config] holds the Stripe secret and the webhook secret. Its String,
 // GoString and LogValue methods print both as "[redacted]", so a configuration
