@@ -37,8 +37,8 @@ type Request struct {
 // concurrent use.
 //
 // The fake answers the endpoints that the library's customer, billing
-// portal, tax ID, payment method, charge, subscription, invoice, discount
-// and balance methods use. Any other
+// portal, tax ID, payment method, charge, subscription, invoice, discount,
+// balance and usage methods use. Any other
 // request returns [ErrUnsupportedRequest]. Customer IDs are cus_fake_1,
 // cus_fake_2 and so on; tax IDs are txi_fake_<n>, setup intents
 // seti_fake_<n>, payment intents pi_fake_<n>, refunds re_fake_<n>,
@@ -81,6 +81,10 @@ type Request struct {
 // invoice applies the balance and records the change as an
 // "applied_to_invoice" transaction.
 //
+// Meter events are kept for the meters that [FakeStripe.AddMeteredPrice]
+// adds. An event summary is one sum of a customer's events from start_time
+// up to end_time; value_grouping_window has no effect.
+//
 // A customer read expands invoice_settings.default_payment_method when the
 // request asks for it. A customer stores these parameters: name, email, phone, description, address,
 // metadata, preferred_locales, tax_exempt and invoice_settings. The fake records every other
@@ -108,6 +112,7 @@ type FakeStripe struct {
 	promotionCodes    map[string]map[string]any
 	discounts         map[string]map[string]any
 	balanceTxs        map[string][]map[string]any
+	meterEvents       []map[string]any
 	customerSeq       int
 	taxIDSeq          int
 	sessionSeq        int
@@ -124,6 +129,7 @@ type FakeStripe struct {
 	invoicePaymentSeq int
 	discountSeq       int
 	balanceTxSeq      int
+	meterEventSeq     int
 	requests          []Request
 }
 
@@ -275,6 +281,12 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.price(seg[2])
 	case seg[1] == "billing" && len(seg) == 4 && seg[2] == "meters" && method == http.MethodGet:
 		return f.meter(seg[3])
+	case seg[1] == "billing" && len(seg) == 3 && seg[2] == "meters" && method == http.MethodGet:
+		return f.listMeters(p)
+	case seg[1] == "billing" && len(seg) == 5 && seg[2] == "meters" && seg[4] == "event_summaries" && method == http.MethodGet:
+		return f.meterEventSummaries(seg[3], p)
+	case seg[1] == "billing" && len(seg) == 3 && seg[2] == "meter_events" && method == http.MethodPost:
+		return f.createMeterEvent(p)
 	case seg[1] == "payment_methods" && len(seg) == 3 && method == http.MethodGet:
 		return f.paymentMethod(seg[2])
 	case seg[1] == "payment_methods" && len(seg) == 4 && seg[3] == "attach" && method == http.MethodPost:
