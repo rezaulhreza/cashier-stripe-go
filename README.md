@@ -423,6 +423,8 @@ func Webhooks(route *routing.Router, cfg *config.Config) {
 }
 ```
 
+The Laravel Go examples in this README are tested with Laravel Go 0.2.
+
 Other frameworks can call the plain function with the raw body and the header:
 
 ```go
