@@ -169,6 +169,7 @@ type IncompletePaymentError struct {
 	Reason string
 }
 
+// Error returns the payment intent's ID and the reason.
 func (e *IncompletePaymentError) Error() string {
 	return fmt.Sprintf("cashier: incomplete payment %s: %s", e.Payment.PaymentIntent.ID, e.Reason)
 }
