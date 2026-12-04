@@ -18,6 +18,7 @@ Works now:
 - The customer balance.
 - Usage billing with Stripe billing meters.
 - Stripe Checkout for one-off payments and subscriptions.
+- A payment page where customers complete 3D Secure and other extra steps.
 - Webhooks: signature check, local state kept in step with Stripe, events for your own code.
 - Billing portal links and redirects.
 - Tax IDs and tax exemption checks.
@@ -129,7 +130,8 @@ When a payment needs the customer, for example for 3D Secure or after a declined
 sub, err := builder.Create(ctx, paymentMethodID, nil, nil)
 var incomplete *cashier.IncompletePaymentError
 if errors.As(err, &incomplete) {
-	// Confirm in the browser with incomplete.Payment.ClientSecret().
+	link, _ := incomplete.Payment.ConfirmationURL("/billing")
+	http.Redirect(w, r, link, http.StatusSeeOther) // the payment page, below
 }
 ```
 
@@ -165,6 +167,39 @@ refund, err := billing.For(&user).Refund(ctx, payment.PaymentIntent.ID, nil)
 ```
 
 A charge that needs 3D Secure returns the payment with a `*cashier.IncompletePaymentError`, as subscriptions do.
+
+## Payment page
+
+The library serves a page where the customer completes a payment that needs them, for example for 3D Secure. The page uses Stripe.js and the Payment Element, shows the amount and the result, and links back to the app. Set the publishable key and mount the handler on a GET route with the payment ID in the path:
+
+```go
+cfg.Key = os.Getenv("STRIPE_KEY") // ConfigFromEnv reads it too
+cfg.PaymentPageURL = "https://example.com/stripe/payment"
+```
+
+`net/http`:
+
+```go
+mux.Handle("GET /stripe/payment/{id}", billing.PaymentHandler())
+```
+
+Chi (v5.0.12 or later, which sets the path value):
+
+```go
+r.Method(http.MethodGet, "/stripe/payment/{id}", billing.PaymentHandler())
+```
+
+Laravel Go, in a route function:
+
+```go
+route.Handle("GET /stripe/payment/{id}", billing.PaymentHandler())
+```
+
+The handler also reads the ID from the `payment_intent` query parameter, for routers that do not set path values. `Payment.ConfirmationURL(redirect)` builds the link from `Config.PaymentPageURL`, for an email or a redirect. To come back to the page after a bank's own page, use the same link as `return_url` when you charge.
+
+The `redirect` parameter says where "Go back" leads; the page adds `success=true` or `success=false`, and `message` after a failure. A redirect to another host is refused with 403, so the page cannot send customers to another site. To allow more hosts, list them in `Config.PaymentRedirectHosts`.
+
+Anyone with the link can complete the payment. To limit the page to the signed-in customer, put your own check in front of the handler. To use your own design, set `Config.PaymentTemplate` to an `html/template` that renders a `*cashier.PaymentPage`, or call `billing.PaymentPage(r, id)` in your own handler.
 
 ## Invoices
 
@@ -259,12 +294,14 @@ Other frameworks can call the plain function with the raw body and the header:
 err := billing.HandleWebhook(ctx, body, r.Header.Get("Stripe-Signature"))
 ```
 
-In the Stripe dashboard, send these events to the endpoint:
+Create the endpoint at Stripe with the `stripe-webhook` tool. It reads the secret key from `STRIPE_SECRET`, asks Stripe for the events that the library handles (`cashier.WebhookEvents()`), on the API version that the library uses, and prints the signing secret:
 
-- `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`
-- `customer.updated`, `customer.deleted`
-- `payment_method.automatically_updated`
-- `invoice.payment_action_required`, `invoice.payment_succeeded`
+```bash
+go install github.com/rezaulhreza/cashier-stripe-go/cmd/stripe-webhook@latest
+STRIPE_SECRET=sk_test_... stripe-webhook -url https://example.com/stripe/webhook
+```
+
+Add `-disabled` to create it turned off, and `-description` to label it. From Go, call `cashier.CreateWebhookEndpoint`.
 
 The handler answers 200 for every event it accepts, including types it does not handle, and 403 when the signature check fails. Timestamps older than five minutes are rejected; set `Config.WebhookTolerance` to change that. On any other error it answers 500, so Stripe sends the event again. Set `Config.Logger` to see those errors.
 
@@ -347,7 +384,7 @@ To test your webhook route, sign the body with stripe-go's `webhook.GenerateTest
 
 ## Configuration
 
-`cashier.ConfigFromEnv` reads `STRIPE_SECRET` (required), `STRIPE_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_TOLERANCE` (seconds, default 300), `CASHIER_CURRENCY` (default `usd`) and `CASHIER_CURRENCY_LOCALE` (default `en`). See `cashier.Config` for the other settings. Printing or logging a `Config` never shows the secrets.
+`cashier.ConfigFromEnv` reads `STRIPE_SECRET` (required), `STRIPE_KEY` (the publishable key), `STRIPE_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_TOLERANCE` (seconds, default 300), `CASHIER_CURRENCY` (default `usd`) and `CASHIER_CURRENCY_LOCALE` (default `en`). See `cashier.Config` for the other settings. Printing or logging a `Config` never shows the secrets.
 
 ## Licence
 
