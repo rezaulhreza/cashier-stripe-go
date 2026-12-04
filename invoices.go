@@ -198,9 +198,11 @@ var previewKeys = []string{"subscription", "subscription_details", "schedule", "
 // UpcomingInvoice returns a preview of the customer's next invoice. Keys in
 // opts go to Stripe. Without "subscription", "subscription_details",
 // "schedule", "schedule_details" or "invoice_items" in opts, the preview is
-// for the model's newest active subscription. It returns nil and no error
-// when the model has no Stripe ID, and when Stripe answers with an
-// invalid_request_error, for example because there is nothing to invoice.
+// for the model's newest active subscription. The settings of
+// [Customer.WithTaxIPAddress] and [Customer.WithTaxAddress] go to Stripe as
+// "customer_details". It returns nil and no error when the model has no
+// Stripe ID, and when Stripe answers with an invalid_request_error, for
+// example because there is nothing to invoice.
 func (cu *Customer[M]) UpcomingInvoice(ctx context.Context, opts Options) (*Invoice, error) {
 	return cu.account().upcomingInvoice(ctx, opts)
 }
@@ -209,7 +211,11 @@ func (a *account) upcomingInvoice(ctx context.Context, opts Options) (*Invoice, 
 	if a.stripeID() == "" {
 		return nil, nil
 	}
-	params := mergeOptions(Options{"customer": a.stripeID()}, opts)
+	defaults := Options{"customer": a.stripeID()}
+	if details := a.tax.customerDetails(); details != nil {
+		defaults["customer_details"] = details
+	}
+	params := mergeOptions(defaults, opts)
 	if a.e.cfg.CalculateTaxes {
 		if _, ok := params["automatic_tax"]; !ok {
 			params["automatic_tax"] = Options{"enabled": true}

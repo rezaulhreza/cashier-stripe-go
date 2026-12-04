@@ -15,6 +15,7 @@ import (
 type Customer[M BillableModel] struct {
 	c     *Cashier[M]
 	model M
+	tax   taxEstimate
 }
 
 // For returns the [Customer] handle for m. It makes no request. The model m

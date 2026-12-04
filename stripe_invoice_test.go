@@ -173,6 +173,10 @@ func TestStripeSubscriptionInvoices(t *testing.T) {
 	if err != nil || upcoming == nil || upcoming.RawTotal() != 1000 {
 		t.Fatalf("UpcomingInvoice = %+v, %v", upcoming, err)
 	}
+	estimated, err := cu.WithTaxIPAddress("8.8.8.8").WithTaxAddress("US", "10001", "NY").UpcomingInvoice(ctx, nil)
+	if err != nil || estimated == nil || estimated.RawTotal() != 1000 {
+		t.Fatalf("UpcomingInvoice with a tax estimate = %+v, %v", estimated, err)
+	}
 	preview, err := sub.PreviewInvoice(ctx, []string{prices.premium}, nil)
 	if err != nil || preview == nil {
 		t.Fatalf("PreviewInvoice = %+v, %v", preview, err)

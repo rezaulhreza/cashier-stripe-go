@@ -14,10 +14,11 @@ import (
 type account struct {
 	e     *engine
 	model BillableModel
+	tax   taxEstimate
 }
 
 func (cu *Customer[M]) account() *account {
-	return &account{e: cu.c.engine, model: cu.model}
+	return &account{e: cu.c.engine, model: cu.model, tax: cu.tax}
 }
 
 // stripeID returns the model's Stripe customer ID, or "".

@@ -129,3 +129,42 @@ func isMissing(err error) bool {
 	var se *stripe.Error
 	return errors.As(err, &se) && se.HTTPStatusCode == http.StatusNotFound && se.Type == stripe.ErrorTypeInvalidRequest
 }
+
+// taxEstimate holds where the customer is, for Stripe Tax to estimate the
+// tax of an invoice preview before the customer has an address.
+type taxEstimate struct {
+	ip      string
+	address Options
+}
+
+// WithTaxIPAddress sets the customer's IP address, from which Stripe Tax
+// finds where the customer is in invoice previews, such as
+// [Customer.UpcomingInvoice]. The setting stays on this handle.
+func (cu *Customer[M]) WithTaxIPAddress(ip string) *Customer[M] {
+	cu.tax.ip = ip
+	return cu
+}
+
+// WithTaxAddress sets the address that Stripe Tax uses in invoice previews,
+// such as [Customer.UpcomingInvoice]. country is a two-letter ISO code;
+// postalCode and state may be empty. The setting stays on this handle.
+func (cu *Customer[M]) WithTaxAddress(country, postalCode, state string) *Customer[M] {
+	cu.tax.address = (&Address{Country: country, PostalCode: postalCode, State: state}).options()
+	return cu
+}
+
+// customerDetails returns the customer_details of an invoice preview for the
+// estimate, or nil when it holds nothing.
+func (t taxEstimate) customerDetails() Options {
+	details := Options{}
+	if t.ip != "" {
+		details["tax"] = Options{"ip_address": t.ip}
+	}
+	if t.address != nil {
+		details["address"] = t.address
+	}
+	if len(details) == 0 {
+		return nil
+	}
+	return details
+}

@@ -367,3 +367,31 @@ func TestTaxMethodsRequireStripeID(t *testing.T) {
 		})
 	}
 }
+
+func TestTaxEstimateGoesToInvoicePreviews(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, fake, u := payingCustomer(t, "pm_card_visa")
+	fake.AddPrice("price_basic", "prod_app", 1000)
+	if _, err := c.For(u).NewSubscription("default", "price_basic").Create(ctx, "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := c.For(u).WithTaxIPAddress("203.0.113.7").WithTaxAddress("GB", "NW1 6XE", "").UpcomingInvoice(ctx, nil)
+	if err != nil || inv == nil {
+		t.Fatalf("UpcomingInvoice = %v, %v", inv, err)
+	}
+	reqs := fake.Requests()
+	form := reqs[len(reqs)-1].Params
+	if form.Get("customer_details[tax][ip_address]") != "203.0.113.7" || form.Get("customer_details[address][country]") != "GB" ||
+		form.Get("customer_details[address][postal_code]") != "NW1 6XE" || form.Has("customer_details[address][state]") {
+		t.Fatalf("preview request = %v", form)
+	}
+
+	if _, err := c.For(u).UpcomingInvoice(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	reqs = fake.Requests()
+	if form := reqs[len(reqs)-1].Params; form.Has("customer_details[tax][ip_address]") {
+		t.Fatalf("a new handle kept the estimate: %v", form)
+	}
+}
