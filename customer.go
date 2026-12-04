@@ -13,9 +13,10 @@ import (
 // from [Cashier.For]. A Customer reads and writes the model's Stripe ID
 // through the model, so it is not safe for concurrent use on one model.
 type Customer[M BillableModel] struct {
-	c     *Cashier[M]
-	model M
-	tax   taxEstimate
+	c        *Cashier[M]
+	model    M
+	tax      taxEstimate
+	checkout checkoutSettings
 }
 
 // For returns the [Customer] handle for m. It makes no request. The model m

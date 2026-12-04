@@ -23,6 +23,7 @@ type stripeUser struct {
 	cashier.Billable
 	Name, Email, Phone string
 	Address            *cashier.Address
+	TaxRateIDs         []string
 }
 
 func (u *stripeUser) BillableKey() any                { return int64(1) }
@@ -30,6 +31,7 @@ func (u *stripeUser) StripeName() string              { return u.Name }
 func (u *stripeUser) StripeEmail() string             { return u.Email }
 func (u *stripeUser) StripePhone() string             { return u.Phone }
 func (u *stripeUser) StripeAddress() *cashier.Address { return u.Address }
+func (u *stripeUser) TaxRates() []string              { return u.TaxRateIDs }
 
 var errNotTestKey = errors.New("STRIPE_SECRET must be a test-mode key that starts with sk_test_ or rk_test_")
 

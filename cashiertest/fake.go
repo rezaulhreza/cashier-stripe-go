@@ -38,12 +38,13 @@ type Request struct {
 //
 // The fake answers the endpoints that the library's customer, billing
 // portal, tax ID, payment method, charge, subscription, invoice, discount,
-// balance and usage methods use. Any other
+// balance, usage and Checkout methods use. Any other
 // request returns [ErrUnsupportedRequest]. Customer IDs are cus_fake_1,
 // cus_fake_2 and so on; tax IDs are txi_fake_<n>, setup intents
 // seti_fake_<n>, payment intents pi_fake_<n>, refunds re_fake_<n>,
 // subscriptions sub_fake_<n>, items si_fake_<n>, invoices in_fake_<n>,
-// invoice items ii_fake_<n> and discounts di_fake_<n>.
+// invoice items ii_fake_<n>, discounts di_fake_<n> and Checkout sessions
+// cs_fake_<n>.
 //
 // Add prices with [FakeStripe.AddPrice] or [FakeStripe.AddMeteredPrice]
 // before a subscription uses them. Every payment method ID that starts with
@@ -85,6 +86,11 @@ type Request struct {
 // adds. An event summary is one sum of a customer's events from start_time
 // up to end_time; value_grouping_window has no effect.
 //
+// A Checkout session stays open; nothing completes it. A hosted session has
+// a URL and an embedded one a client secret. Its amount_total is the line
+// items less the discounts, without tax. Like the current Stripe API, it
+// takes the ui_mode values hosted_page, embedded_page and elements only.
+//
 // A customer read expands invoice_settings.default_payment_method when the
 // request asks for it. A customer stores these parameters: name, email, phone, description, address,
 // metadata, preferred_locales, tax_exempt and invoice_settings. The fake records every other
@@ -113,6 +119,7 @@ type FakeStripe struct {
 	discounts         map[string]map[string]any
 	balanceTxs        map[string][]map[string]any
 	meterEvents       []map[string]any
+	checkoutSessions  map[string]map[string]any
 	customerSeq       int
 	taxIDSeq          int
 	sessionSeq        int
@@ -130,6 +137,7 @@ type FakeStripe struct {
 	discountSeq       int
 	balanceTxSeq      int
 	meterEventSeq     int
+	checkoutSeq       int
 	requests          []Request
 }
 
@@ -138,23 +146,24 @@ var _ stripe.Backend = (*FakeStripe)(nil)
 // NewFakeStripe returns a fake with no objects.
 func NewFakeStripe() *FakeStripe {
 	return &FakeStripe{
-		customers:       make(map[string]map[string]any),
-		taxIDs:          make(map[string][]map[string]any),
-		prices:          make(map[string]map[string]any),
-		meters:          make(map[string]map[string]any),
-		paymentMethods:  make(map[string]map[string]any),
-		subscriptions:   make(map[string]map[string]any),
-		subItems:        make(map[string][]map[string]any),
-		setupIntents:    make(map[string]map[string]any),
-		attachOrder:     make(map[string]int),
-		paymentIntents:  make(map[string]map[string]any),
-		invoices:        make(map[string]map[string]any),
-		invoiceLines:    make(map[string][]map[string]any),
-		invoicePayments: make(map[string][]map[string]any),
-		coupons:         make(map[string]map[string]any),
-		promotionCodes:  make(map[string]map[string]any),
-		discounts:       make(map[string]map[string]any),
-		balanceTxs:      make(map[string][]map[string]any),
+		customers:        make(map[string]map[string]any),
+		taxIDs:           make(map[string][]map[string]any),
+		prices:           make(map[string]map[string]any),
+		meters:           make(map[string]map[string]any),
+		paymentMethods:   make(map[string]map[string]any),
+		subscriptions:    make(map[string]map[string]any),
+		subItems:         make(map[string][]map[string]any),
+		setupIntents:     make(map[string]map[string]any),
+		attachOrder:      make(map[string]int),
+		paymentIntents:   make(map[string]map[string]any),
+		invoices:         make(map[string]map[string]any),
+		invoiceLines:     make(map[string][]map[string]any),
+		invoicePayments:  make(map[string][]map[string]any),
+		coupons:          make(map[string]map[string]any),
+		promotionCodes:   make(map[string]map[string]any),
+		discounts:        make(map[string]map[string]any),
+		balanceTxs:       make(map[string][]map[string]any),
+		checkoutSessions: make(map[string]map[string]any),
 	}
 }
 
@@ -275,6 +284,10 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.taxID(seg[2], seg[4])
 	case seg[1] == "customers" && len(seg) == 5 && seg[3] == "tax_ids" && method == http.MethodDelete:
 		return f.deleteTaxID(seg[2], seg[4])
+	case seg[1] == "checkout" && len(seg) == 3 && seg[2] == "sessions" && method == http.MethodPost:
+		return f.createCheckoutSession(p)
+	case seg[1] == "checkout" && len(seg) == 4 && seg[2] == "sessions" && method == http.MethodGet:
+		return f.checkoutSession(seg[3])
 	case seg[1] == "billing_portal" && len(seg) == 3 && seg[2] == "sessions" && method == http.MethodPost:
 		return f.createPortalSession(p)
 	case seg[1] == "prices" && len(seg) == 3 && method == http.MethodGet:

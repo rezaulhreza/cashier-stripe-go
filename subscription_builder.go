@@ -63,6 +63,9 @@ type SubscriptionBuilder struct {
 	promotion  string
 	errs       []error
 	behaviour
+
+	allowPromotionCodes bool
+	collectTaxIDs       bool
 }
 
 // Price adds price with quantity 1. Adding a price again replaces it.
