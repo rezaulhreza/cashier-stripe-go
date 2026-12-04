@@ -522,15 +522,8 @@ func (e *engine) invoicePaymentActionRequired(ctx context.Context, event *stripe
 	if err := e.call(ctx, http.MethodGet, "/v1/invoices/"+segment, expandOptions([]string{"payments"}), &inv); err != nil {
 		return err
 	}
-	if inv.Payments == nil || len(inv.Payments.Data) == 0 {
-		return nil
-	}
-	last := inv.Payments.Data[len(inv.Payments.Data)-1]
-	if last.Payment == nil || last.Payment.PaymentIntent == nil || last.Payment.PaymentIntent.ID == "" {
-		return nil
-	}
-	payment := newPayment(e, &stripe.PaymentIntent{ID: last.Payment.PaymentIntent.ID})
-	if err := payment.Refresh(ctx); err != nil {
+	payment, err := e.latestInvoicePayment(ctx, &inv)
+	if payment == nil {
 		return err
 	}
 	return e.dispatch(ctx, PaymentActionRequired{Billable: rec, Payment: payment, Event: event})

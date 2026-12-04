@@ -713,19 +713,7 @@ func (s *Subscription) LatestPayment(ctx context.Context) (*Payment, error) {
 	if err != nil {
 		return nil, err
 	}
-	inv := got.LatestInvoice
-	if inv == nil || inv.Payments == nil || len(inv.Payments.Data) == 0 {
-		return nil, nil
-	}
-	last := inv.Payments.Data[len(inv.Payments.Data)-1]
-	if last.Payment == nil || last.Payment.PaymentIntent == nil || last.Payment.PaymentIntent.ID == "" {
-		return nil, nil
-	}
-	p := newPayment(s.e, &stripe.PaymentIntent{ID: last.Payment.PaymentIntent.ID})
-	if err := p.Refresh(ctx); err != nil {
-		return nil, err
-	}
-	return p, nil
+	return s.e.latestInvoicePayment(ctx, got.LatestInvoice)
 }
 
 // handlePaymentFailure checks the latest payment after a change that may

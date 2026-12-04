@@ -16,3 +16,13 @@ func Call[M BillableModel](c *Cashier[M], ctx context.Context, method, path stri
 func SetClock[M BillableModel](c *Cashier[M], now func() time.Time) {
 	c.now = now
 }
+
+// NewInvoice wraps inv as an invoice of cu's customer.
+func NewInvoice[M BillableModel](cu *Customer[M], inv *stripe.Invoice) (*Invoice, error) {
+	return cu.account().newInvoice(inv, nil)
+}
+
+// NewInvoiceLineItem wraps li as a line of inv.
+func NewInvoiceLineItem(inv *Invoice, li *stripe.InvoiceLineItem) *InvoiceLineItem {
+	return &InvoiceLineItem{LineItem: li, inv: inv}
+}

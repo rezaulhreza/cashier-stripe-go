@@ -24,3 +24,21 @@ func mergeOptions(defaults, caller Options) Options {
 	maps.Copy(merged, caller)
 	return merged
 }
+
+// asOptions returns a copy of v as Options when v is a map with string
+// keys: Options, map[string]any or map[string]string.
+func asOptions(v any) (Options, bool) {
+	switch m := v.(type) {
+	case Options:
+		return maps.Clone(m), true
+	case map[string]any:
+		return Options(maps.Clone(m)), true
+	case map[string]string:
+		out := make(Options, len(m))
+		for k, s := range m {
+			out[k] = s
+		}
+		return out, true
+	}
+	return nil, false
+}

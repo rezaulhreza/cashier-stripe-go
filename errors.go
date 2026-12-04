@@ -81,6 +81,10 @@ var (
 	// customer's own.
 	ErrInvalidPaymentMethod = errors.New("cashier: invalid payment method")
 
+	// ErrInvalidInvoice reports an invoice that belongs to another customer,
+	// or a change to a preview invoice, which Stripe has not stored.
+	ErrInvalidInvoice = errors.New("cashier: invalid invoice")
+
 	// ErrIncompletePayment reports a payment that needs more from the
 	// customer: a new payment method, an extra step such as 3D Secure, or a
 	// confirmation. The error is an [*IncompletePaymentError], which holds

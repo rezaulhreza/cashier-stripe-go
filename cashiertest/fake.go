@@ -37,11 +37,13 @@ type Request struct {
 // concurrent use.
 //
 // The fake answers the endpoints that the library's customer, billing
-// portal, tax ID, payment method, charge and subscription methods use. Any other
+// portal, tax ID, payment method, charge, subscription and invoice methods
+// use. Any other
 // request returns [ErrUnsupportedRequest]. Customer IDs are cus_fake_1,
 // cus_fake_2 and so on; tax IDs are txi_fake_<n>, setup intents
 // seti_fake_<n>, payment intents pi_fake_<n>, refunds re_fake_<n>,
-// subscriptions sub_fake_<n> and items si_fake_<n>.
+// subscriptions sub_fake_<n>, items si_fake_<n>, invoices in_fake_<n> and
+// invoice items ii_fake_<n>.
 //
 // Add prices with [FakeStripe.AddPrice] or [FakeStripe.AddMeteredPrice]
 // before a subscription uses them. Every payment method ID that starts with
@@ -57,7 +59,16 @@ type Request struct {
 // needing a new payment method, and pm_card_threeDSecure2Required leaves it
 // needing the customer's action. A refund needs a succeeded payment intent.
 // Subscriptions never need a payment: one is "trialing" while its trial_end
-// is in the future and "active" otherwise, and it has no invoices.
+// is in the future and "active" otherwise.
+//
+// Invoices start as drafts. Finalising applies the customer's balance and
+// marks an invoice with nothing due as paid. Paying charges the
+// "payment_method" parameter or the customer's default payment method, with
+// the same test cards as payment intents. A new subscription gets a first
+// invoice that is paid at once, for zero while on trial. A preview holds the
+// subscription's items, changed by subscription_details[items], or else the
+// customer's pending invoice items. The fake calculates no tax and no
+// prorations.
 //
 // A customer read expands invoice_settings.default_payment_method when the
 // request asks for it. A customer stores these parameters: name, email, phone, description, address,
@@ -67,27 +78,36 @@ type Request struct {
 // customer's tax IDs list newest first. A tax ID gets a country only when its
 // type is eu_vat.
 type FakeStripe struct {
-	mu              sync.Mutex
-	customers       map[string]map[string]any
-	taxIDs          map[string][]map[string]any
-	prices          map[string]map[string]any
-	meters          map[string]map[string]any
-	paymentMethods  map[string]map[string]any
-	subscriptions   map[string]map[string]any
-	subItems        map[string][]map[string]any
-	setupIntents    map[string]map[string]any
-	attachOrder     map[string]int
-	paymentIntents  map[string]map[string]any
-	customerSeq     int
-	taxIDSeq        int
-	sessionSeq      int
-	subscriptionSeq int
-	itemSeq         int
-	setupIntentSeq  int
-	attachSeq       int
-	paymentSeq      int
-	refundSeq       int
-	requests        []Request
+	mu                sync.Mutex
+	customers         map[string]map[string]any
+	taxIDs            map[string][]map[string]any
+	prices            map[string]map[string]any
+	meters            map[string]map[string]any
+	paymentMethods    map[string]map[string]any
+	subscriptions     map[string]map[string]any
+	subItems          map[string][]map[string]any
+	setupIntents      map[string]map[string]any
+	attachOrder       map[string]int
+	paymentIntents    map[string]map[string]any
+	invoices          map[string]map[string]any
+	invoiceLines      map[string][]map[string]any
+	invoiceItems      []map[string]any
+	invoicePayments   map[string][]map[string]any
+	customerSeq       int
+	taxIDSeq          int
+	sessionSeq        int
+	subscriptionSeq   int
+	itemSeq           int
+	setupIntentSeq    int
+	attachSeq         int
+	paymentSeq        int
+	refundSeq         int
+	inlinePriceSeq    int
+	invoiceItemSeq    int
+	invoiceSeq        int
+	lineSeq           int
+	invoicePaymentSeq int
+	requests          []Request
 }
 
 var _ stripe.Backend = (*FakeStripe)(nil)
@@ -95,16 +115,19 @@ var _ stripe.Backend = (*FakeStripe)(nil)
 // NewFakeStripe returns a fake with no objects.
 func NewFakeStripe() *FakeStripe {
 	return &FakeStripe{
-		customers:      make(map[string]map[string]any),
-		taxIDs:         make(map[string][]map[string]any),
-		prices:         make(map[string]map[string]any),
-		meters:         make(map[string]map[string]any),
-		paymentMethods: make(map[string]map[string]any),
-		subscriptions:  make(map[string]map[string]any),
-		subItems:       make(map[string][]map[string]any),
-		setupIntents:   make(map[string]map[string]any),
-		attachOrder:    make(map[string]int),
-		paymentIntents: make(map[string]map[string]any),
+		customers:       make(map[string]map[string]any),
+		taxIDs:          make(map[string][]map[string]any),
+		prices:          make(map[string]map[string]any),
+		meters:          make(map[string]map[string]any),
+		paymentMethods:  make(map[string]map[string]any),
+		subscriptions:   make(map[string]map[string]any),
+		subItems:        make(map[string][]map[string]any),
+		setupIntents:    make(map[string]map[string]any),
+		attachOrder:     make(map[string]int),
+		paymentIntents:  make(map[string]map[string]any),
+		invoices:        make(map[string]map[string]any),
+		invoiceLines:    make(map[string][]map[string]any),
+		invoicePayments: make(map[string][]map[string]any),
 	}
 }
 
@@ -247,10 +270,16 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.paymentIntentAction(seg[2], seg[3], p)
 	case seg[1] == "refunds" && len(seg) == 2 && method == http.MethodPost:
 		return f.createRefund(p)
+	case seg[1] == "invoiceitems" && len(seg) == 2 && method == http.MethodPost:
+		return f.createInvoiceItem(p)
+	case seg[1] == "invoice_payments" && len(seg) == 2 && method == http.MethodGet:
+		return f.listInvoicePayments(p)
+	case seg[1] == "invoices":
+		return f.routeInvoices(method, seg[2:], p)
 	case seg[1] == "subscriptions" && len(seg) == 2 && method == http.MethodPost:
 		return f.createSubscription(p)
 	case seg[1] == "subscriptions" && len(seg) == 3 && method == http.MethodGet:
-		return f.getSubscription(seg[2])
+		return f.getSubscription(seg[2], p)
 	case seg[1] == "subscriptions" && len(seg) == 3 && method == http.MethodPost:
 		return f.updateSubscription(seg[2], p)
 	case seg[1] == "subscriptions" && len(seg) == 3 && method == http.MethodDelete:
@@ -261,6 +290,28 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.subscriptionItem(seg[2], method, p)
 	}
 	return nil, unsupported(method, path)
+}
+
+func (f *FakeStripe) routeInvoices(method string, seg []string, p map[string]any) (any, error) {
+	switch {
+	case len(seg) == 0 && method == http.MethodPost:
+		return f.createInvoice(p)
+	case len(seg) == 0 && method == http.MethodGet:
+		return f.listInvoices(p)
+	case len(seg) == 1 && seg[0] == "create_preview" && method == http.MethodPost:
+		return f.previewInvoice(p)
+	case len(seg) == 1 && method == http.MethodGet:
+		return f.getInvoice(seg[0], p)
+	case len(seg) == 1 && method == http.MethodPost:
+		return f.updateInvoice(seg[0], p)
+	case len(seg) == 1 && method == http.MethodDelete:
+		return f.deleteInvoice(seg[0])
+	case len(seg) == 2 && seg[1] == "lines" && method == http.MethodGet:
+		return f.invoiceLineList(seg[0], p)
+	case len(seg) == 2 && method == http.MethodPost:
+		return f.invoiceAction(seg[0], seg[1], p)
+	}
+	return nil, unsupported(method, "/v1/invoices/"+strings.Join(seg, "/"))
 }
 
 func (f *FakeStripe) createCustomer(p map[string]any) any {

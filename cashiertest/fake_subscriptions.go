@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/stripe/stripe-go/v87"
@@ -105,7 +106,8 @@ func (f *FakeStripe) createSubscription(p map[string]any) (any, error) {
 	f.subItems[s["id"].(string)] = items
 	f.applySubscription(s, p)
 	f.subscriptions[s["id"].(string)] = s
-	return f.subscriptionView(s), nil
+	f.subscriptionInvoice(s)
+	return f.expandSubscription(f.subscriptionView(s), p), nil
 }
 
 func (f *FakeStripe) newItem(subscriptionID string, raw map[string]any) (map[string]any, error) {
@@ -184,12 +186,29 @@ func (f *FakeStripe) subscription(id string) (map[string]any, error) {
 	return s, nil
 }
 
-func (f *FakeStripe) getSubscription(id string) (any, error) {
+func (f *FakeStripe) getSubscription(id string, p map[string]any) (any, error) {
 	s, err := f.subscription(id)
 	if err != nil {
 		return nil, err
 	}
-	return f.subscriptionView(s), nil
+	return f.expandSubscription(f.subscriptionView(s), p), nil
+}
+
+// expandSubscription expands latest_invoice, with its payments when the
+// request asks for latest_invoice.payments.
+func (f *FakeStripe) expandSubscription(view, p map[string]any) map[string]any {
+	expand := expandList(p)
+	if !slices.ContainsFunc(expand, func(e string) bool { return e == "latest_invoice" || strings.HasPrefix(e, "latest_invoice.") }) {
+		return view
+	}
+	if inv, ok := f.invoices[stringParam(view, "latest_invoice")]; ok {
+		var invoiceExpand map[string]any
+		if slices.Contains(expand, "latest_invoice.payments") {
+			invoiceExpand = map[string]any{"expand": map[string]any{"0": "payments"}}
+		}
+		view["latest_invoice"] = f.invoiceView(inv, invoiceExpand)
+	}
+	return view
 }
 
 // updateSubscription applies items (new, changed and deleted) and the other
@@ -230,7 +249,7 @@ func (f *FakeStripe) updateSubscription(id string, p map[string]any) (any, error
 	}
 	f.subItems[id] = items
 	f.applySubscription(s, p)
-	return f.subscriptionView(s), nil
+	return f.expandSubscription(f.subscriptionView(s), p), nil
 }
 
 func (f *FakeStripe) changeItem(item, raw map[string]any) error {
