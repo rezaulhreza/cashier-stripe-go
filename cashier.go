@@ -77,16 +77,25 @@ func New[M BillableModel](cfg Config, store Store) (*Cashier[M], error) {
 		cfg.WebhookTolerance = defaultWebhookTolerance
 	}
 
-	backends := cfg.Backends
-	if backends == nil {
-		backends = stripe.NewBackends(nil)
-	} else if backends.API == nil {
-		return nil, fmt.Errorf("%w: Backends has no API backend", ErrMissingConfig)
+	backends, err := configBackends(cfg)
+	if err != nil {
+		return nil, err
 	}
 	return &Cashier[M]{
 		engine: &engine{cfg: cfg, store: store, backends: backends},
 		client: stripe.NewClient(cfg.Secret, stripe.WithBackends(backends)),
 	}, nil
+}
+
+// configBackends returns cfg.Backends, or Stripe's live API when it is nil.
+func configBackends(cfg Config) (*stripe.Backends, error) {
+	if cfg.Backends == nil {
+		return stripe.NewBackends(nil), nil
+	}
+	if cfg.Backends.API == nil {
+		return nil, fmt.Errorf("%w: Backends has no API backend", ErrMissingConfig)
+	}
+	return cfg.Backends, nil
 }
 
 // Config returns a copy of the configuration with the defaults applied.

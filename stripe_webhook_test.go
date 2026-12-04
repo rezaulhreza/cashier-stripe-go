@@ -1,8 +1,11 @@
 package cashier_test
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	cashier "github.com/rezaulhreza/cashier-stripe-go"
 	"github.com/stripe/stripe-go/v87"
@@ -129,5 +132,37 @@ func TestStripeWebhookClearsOnSessionCheckoutMark(t *testing.T) {
 	}
 	if _, ok := got.Metadata["is_on_session_checkout"]; ok || got.Metadata["name"] != "main" || got.Metadata["type"] != "main" {
 		t.Fatalf("metadata = %v", got.Metadata)
+	}
+}
+
+func TestStripeWebhookEndpointCanBeCreated(t *testing.T) {
+	c := newStripeClient(t, &stripeUser{})
+	ctx := t.Context()
+	endpoint, err := cashier.CreateWebhookEndpoint(ctx, c.Config(), "https://example.com/stripe/webhook", cashier.WebhookEndpointOptions{
+		Description: "Library test endpoint", Disabled: true,
+	})
+	if endpoint != nil {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if _, err := c.Stripe().V1WebhookEndpoints.Delete(ctx, endpoint.ID, nil); err != nil {
+				t.Errorf("delete webhook endpoint %s: %v", endpoint.ID, err)
+			}
+		})
+	}
+	if err != nil {
+		t.Fatalf("CreateWebhookEndpoint: %v", err)
+	}
+	// Stripe adds the older name of payment_method.automatically_updated to
+	// the list, so check that each type is there rather than the whole list.
+	for _, typ := range cashier.WebhookEvents() {
+		if !slices.Contains(endpoint.EnabledEvents, typ) {
+			t.Errorf("enabled events %v do not hold %s", endpoint.EnabledEvents, typ)
+		}
+	}
+	if endpoint.Status != "disabled" || endpoint.Secret == "" || endpoint.APIVersion != stripe.APIVersion ||
+		endpoint.Description != "Library test endpoint" {
+		t.Fatalf("endpoint %s: status %s, API version %s, description %q, has secret %v",
+			endpoint.ID, endpoint.Status, endpoint.APIVersion, endpoint.Description, endpoint.Secret != "")
 	}
 }

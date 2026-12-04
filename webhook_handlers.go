@@ -11,26 +11,41 @@ import (
 	"github.com/stripe/stripe-go/v87"
 )
 
+// builtinWebhooks lists the event types that the library handles, with their
+// handlers. [WebhookEvents] and [CreateWebhookEndpoint] read the types from
+// it, so the endpoint always asks Stripe for the events the handlers process.
+var builtinWebhooks = []struct {
+	eventType string
+	handle    func(*engine, context.Context, *stripe.Event) error
+}{
+	{"customer.subscription.created", (*engine).subscriptionCreated},
+	{"customer.subscription.updated", (*engine).subscriptionUpdated},
+	{"customer.subscription.deleted", (*engine).subscriptionDeleted},
+	{"customer.updated", (*engine).customerUpdated},
+	{"customer.deleted", (*engine).customerDeleted},
+	{"payment_method.automatically_updated", (*engine).paymentMethodAutomaticallyUpdated},
+	{"invoice.payment_action_required", (*engine).invoicePaymentActionRequired},
+	{"invoice.payment_succeeded", (*engine).invoicePaymentSucceeded},
+}
+
+// WebhookEvents returns the event types that [Cashier.HandleWebhook] handles
+// itself. Send at least these events to the webhook endpoint. The result is a
+// new slice on each call.
+func WebhookEvents() []string {
+	types := make([]string, len(builtinWebhooks))
+	for i, w := range builtinWebhooks {
+		types[i] = w.eventType
+	}
+	return types
+}
+
 // builtinWebhookHandler returns the library's handler for an event type, or
 // nil when the library does not handle the type.
 func builtinWebhookHandler(eventType string) func(*engine, context.Context, *stripe.Event) error {
-	switch eventType {
-	case "customer.subscription.created":
-		return (*engine).subscriptionCreated
-	case "customer.subscription.updated":
-		return (*engine).subscriptionUpdated
-	case "customer.subscription.deleted":
-		return (*engine).subscriptionDeleted
-	case "customer.updated":
-		return (*engine).customerUpdated
-	case "customer.deleted":
-		return (*engine).customerDeleted
-	case "payment_method.automatically_updated":
-		return (*engine).paymentMethodAutomaticallyUpdated
-	case "invoice.payment_action_required":
-		return (*engine).invoicePaymentActionRequired
-	case "invoice.payment_succeeded":
-		return (*engine).invoicePaymentSucceeded
+	for _, w := range builtinWebhooks {
+		if w.eventType == eventType {
+			return w.handle
+		}
 	}
 	return nil
 }

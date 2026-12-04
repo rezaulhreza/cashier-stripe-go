@@ -54,10 +54,7 @@ func (c *Cashier[M]) OnWebhook(eventType string, h WebhookHandlerFunc) {
 // An event for a Stripe customer that the store does not know changes nothing
 // and returns nil.
 //
-// The library handles these types: customer.subscription.created,
-// customer.subscription.updated, customer.subscription.deleted,
-// customer.updated, customer.deleted, payment_method.automatically_updated,
-// invoice.payment_action_required and invoice.payment_succeeded.
+// [WebhookEvents] lists the types that the library handles.
 //
 // The error wraps [ErrMissingConfig] when no webhook secret is set,
 // [ErrInvalidSignature] when the signature check fails, and

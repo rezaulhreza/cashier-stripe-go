@@ -27,7 +27,8 @@
 // [Cashier.WebhookHandler] on a POST route, or call [Cashier.HandleWebhook]
 // with the raw body and the Stripe-Signature header. Config.Dispatch
 // receives the webhook events, and [Cashier.OnWebhook] adds handlers for
-// more event types.
+// more event types. [CreateWebhookEndpoint] and the stripe-webhook command
+// create the endpoint at Stripe.
 //
 // A [Config] holds the Stripe secret and the webhook secret. Its String,
 // GoString and LogValue methods print both as "[redacted]", so a configuration

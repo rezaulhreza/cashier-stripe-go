@@ -38,13 +38,14 @@ type Request struct {
 //
 // The fake answers the endpoints that the library's customer, billing
 // portal, tax ID, payment method, charge, subscription, invoice, discount,
-// balance, usage and Checkout methods use. Any other
+// balance, usage and Checkout methods and [cashier.CreateWebhookEndpoint]
+// use. Any other
 // request returns [ErrUnsupportedRequest]. Customer IDs are cus_fake_1,
 // cus_fake_2 and so on; tax IDs are txi_fake_<n>, setup intents
 // seti_fake_<n>, payment intents pi_fake_<n>, refunds re_fake_<n>,
 // subscriptions sub_fake_<n>, items si_fake_<n>, invoices in_fake_<n>,
-// invoice items ii_fake_<n>, discounts di_fake_<n> and Checkout sessions
-// cs_fake_<n>.
+// invoice items ii_fake_<n>, discounts di_fake_<n>, Checkout sessions
+// cs_fake_<n> and webhook endpoints we_fake_<n>.
 //
 // Add prices with [FakeStripe.AddPrice] or [FakeStripe.AddMeteredPrice]
 // before a subscription uses them. Every payment method ID that starts with
@@ -92,53 +93,61 @@ type Request struct {
 // takes the ui_mode values hosted_page, embedded_page and elements only.
 //
 // A customer read expands invoice_settings.default_payment_method when the
-// request asks for it. A customer stores these parameters: name, email, phone, description, address,
+// request asks for it.
+//
+// A webhook endpoint is created enabled, with the signing secret
+// whsec_fake_<n> in the create response only; an update with "disabled"
+// turns it off or on.
+//
+// A customer stores these parameters: name, email, phone, description, address,
 // metadata, preferred_locales, tax_exempt and invoice_settings. The fake records every other
 // parameter in [FakeStripe.Requests] but does not store it. Objects hold only
 // the fields that the request set, plus id, object, created and livemode. A
 // customer's tax IDs list newest first. A tax ID gets a country only when its
 // type is eu_vat.
 type FakeStripe struct {
-	mu                sync.Mutex
-	customers         map[string]map[string]any
-	taxIDs            map[string][]map[string]any
-	prices            map[string]map[string]any
-	meters            map[string]map[string]any
-	paymentMethods    map[string]map[string]any
-	subscriptions     map[string]map[string]any
-	subItems          map[string][]map[string]any
-	setupIntents      map[string]map[string]any
-	attachOrder       map[string]int
-	paymentIntents    map[string]map[string]any
-	invoices          map[string]map[string]any
-	invoiceLines      map[string][]map[string]any
-	invoiceItems      []map[string]any
-	invoicePayments   map[string][]map[string]any
-	coupons           map[string]map[string]any
-	promotionCodes    map[string]map[string]any
-	discounts         map[string]map[string]any
-	balanceTxs        map[string][]map[string]any
-	meterEvents       []map[string]any
-	checkoutSessions  map[string]map[string]any
-	customerSeq       int
-	taxIDSeq          int
-	sessionSeq        int
-	subscriptionSeq   int
-	itemSeq           int
-	setupIntentSeq    int
-	attachSeq         int
-	paymentSeq        int
-	refundSeq         int
-	inlinePriceSeq    int
-	invoiceItemSeq    int
-	invoiceSeq        int
-	lineSeq           int
-	invoicePaymentSeq int
-	discountSeq       int
-	balanceTxSeq      int
-	meterEventSeq     int
-	checkoutSeq       int
-	requests          []Request
+	mu                 sync.Mutex
+	customers          map[string]map[string]any
+	taxIDs             map[string][]map[string]any
+	prices             map[string]map[string]any
+	meters             map[string]map[string]any
+	paymentMethods     map[string]map[string]any
+	subscriptions      map[string]map[string]any
+	subItems           map[string][]map[string]any
+	setupIntents       map[string]map[string]any
+	attachOrder        map[string]int
+	paymentIntents     map[string]map[string]any
+	invoices           map[string]map[string]any
+	invoiceLines       map[string][]map[string]any
+	invoiceItems       []map[string]any
+	invoicePayments    map[string][]map[string]any
+	coupons            map[string]map[string]any
+	promotionCodes     map[string]map[string]any
+	discounts          map[string]map[string]any
+	balanceTxs         map[string][]map[string]any
+	meterEvents        []map[string]any
+	checkoutSessions   map[string]map[string]any
+	webhookEndpoints   map[string]map[string]any
+	customerSeq        int
+	taxIDSeq           int
+	sessionSeq         int
+	subscriptionSeq    int
+	itemSeq            int
+	setupIntentSeq     int
+	attachSeq          int
+	paymentSeq         int
+	refundSeq          int
+	inlinePriceSeq     int
+	invoiceItemSeq     int
+	invoiceSeq         int
+	lineSeq            int
+	invoicePaymentSeq  int
+	discountSeq        int
+	balanceTxSeq       int
+	meterEventSeq      int
+	checkoutSeq        int
+	webhookEndpointSeq int
+	requests           []Request
 }
 
 var _ stripe.Backend = (*FakeStripe)(nil)
@@ -164,6 +173,7 @@ func NewFakeStripe() *FakeStripe {
 		discounts:        make(map[string]map[string]any),
 		balanceTxs:       make(map[string][]map[string]any),
 		checkoutSessions: make(map[string]map[string]any),
+		webhookEndpoints: make(map[string]map[string]any),
 	}
 }
 
@@ -318,6 +328,10 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.paymentIntent(seg[2])
 	case seg[1] == "payment_intents" && len(seg) == 4 && method == http.MethodPost:
 		return f.paymentIntentAction(seg[2], seg[3], p)
+	case seg[1] == "webhook_endpoints" && len(seg) == 2 && method == http.MethodPost:
+		return f.createWebhookEndpoint(p)
+	case seg[1] == "webhook_endpoints" && len(seg) == 3 && method == http.MethodPost:
+		return f.updateWebhookEndpoint(seg[2], p)
 	case seg[1] == "refunds" && len(seg) == 2 && method == http.MethodPost:
 		return f.createRefund(p)
 	case seg[1] == "invoiceitems" && len(seg) == 2 && method == http.MethodPost:
