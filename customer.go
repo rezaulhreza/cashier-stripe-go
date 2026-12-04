@@ -29,26 +29,14 @@ func (c *Cashier[M]) For(m M) *Customer[M] {
 func (cu *Customer[M]) Model() M { return cu.model }
 
 // StripeID returns the model's Stripe customer ID, or "" when it has none.
-func (cu *Customer[M]) StripeID() string {
-	if f := cu.model.BillableFields(); f != nil && f.StripeID != nil {
-		return *f.StripeID
-	}
-	return ""
-}
+func (cu *Customer[M]) StripeID() string { return cu.account().stripeID() }
 
 // HasStripeID reports whether the model has a Stripe customer ID.
 func (cu *Customer[M]) HasStripeID() bool { return cu.StripeID() != "" }
 
 // PreferredCurrency returns the currency from the model's PreferredCurrency
 // method, or Config.Currency when the model has none.
-func (cu *Customer[M]) PreferredCurrency() string {
-	if p, ok := any(cu.model).(CurrencyPreferrer); ok {
-		if cur := p.PreferredCurrency(); cur != "" {
-			return cur
-		}
-	}
-	return cu.c.cfg.Currency
-}
+func (cu *Customer[M]) PreferredCurrency() string { return cu.account().preferredCurrency() }
 
 // CreateAsStripeCustomer creates a Stripe customer for the model and stores
 // its ID with the [Store] and on the model. The model's optional name, email,
@@ -93,15 +81,7 @@ func (cu *Customer[M]) CreateAsStripeCustomer(ctx context.Context, opts Options,
 // returns an error that wraps [ErrInvalidCustomer] when the model has no
 // Stripe ID.
 func (cu *Customer[M]) UpdateStripeCustomer(ctx context.Context, opts Options) (*stripe.Customer, error) {
-	path, err := cu.customerPath()
-	if err != nil {
-		return nil, err
-	}
-	var updated stripe.Customer
-	if err := cu.c.call(ctx, http.MethodPost, path, opts, &updated); err != nil {
-		return nil, err
-	}
-	return &updated, nil
+	return cu.account().updateStripeCustomer(ctx, opts)
 }
 
 // CreateOrGetStripeCustomer returns the model's Stripe customer, and creates
@@ -147,19 +127,7 @@ func (cu *Customer[M]) SyncOrCreateStripeCustomer(ctx context.Context, opts Opti
 // "invoice_settings.default_payment_method". It returns an error that wraps
 // [ErrInvalidCustomer] when the model has no Stripe ID.
 func (cu *Customer[M]) AsStripeCustomer(ctx context.Context, expand ...string) (*stripe.Customer, error) {
-	path, err := cu.customerPath()
-	if err != nil {
-		return nil, err
-	}
-	var params Options
-	if len(expand) > 0 {
-		params = Options{"expand": expand}
-	}
-	var got stripe.Customer
-	if err := cu.c.call(ctx, http.MethodGet, path, params, &got); err != nil {
-		return nil, err
-	}
-	return &got, nil
+	return cu.account().asStripeCustomer(ctx, expand...)
 }
 
 // SyncStripeCustomerDetails copies the model's name, email, phone, address,
@@ -252,24 +220,10 @@ func (cu *Customer[M]) details() Options {
 	return out
 }
 
-func (cu *Customer[M]) noStripeID() error {
-	if cu.model.BillableFields() == nil {
-		return fmt.Errorf("%w: BillableFields of %T returned nil", ErrInvalidCustomer, cu.model)
-	}
-	return fmt.Errorf("%w: %T has no Stripe customer ID", ErrInvalidCustomer, cu.model)
-}
+func (cu *Customer[M]) noStripeID() error { return cu.account().noStripeID() }
 
 // customerPath returns the API path of the model's Stripe customer.
-func (cu *Customer[M]) customerPath() (string, error) {
-	if !cu.HasStripeID() {
-		return "", cu.noStripeID()
-	}
-	segment, ok := pathSegment(cu.StripeID())
-	if !ok {
-		return "", fmt.Errorf("%w: %T has the Stripe customer ID %q, which is not usable in a request path", ErrInvalidCustomer, cu.model, cu.StripeID())
-	}
-	return "/v1/customers/" + segment, nil
-}
+func (cu *Customer[M]) customerPath() (string, error) { return cu.account().customerPath() }
 
 // expandFrom reads opts["expand"], which must be a []string, a []any of
 // strings, or absent.

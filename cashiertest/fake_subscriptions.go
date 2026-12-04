@@ -73,40 +73,6 @@ func (f *FakeStripe) meter(id string) (any, error) {
 	return m, nil
 }
 
-// paymentMethod returns the payment method with id. Every ID that starts with
-// "pm_" exists: the fake treats it as a Visa card ending in 4242, as Stripe
-// does for its test payment method IDs.
-func (f *FakeStripe) paymentMethod(id string) (map[string]any, error) {
-	if pm, ok := f.paymentMethods[id]; ok {
-		return pm, nil
-	}
-	if len(id) < 4 || id[:3] != "pm_" {
-		return nil, notFound("payment method", id)
-	}
-	pm := map[string]any{
-		"id": id, "object": "payment_method", "type": "card", "customer": nil, "livemode": false,
-		"card": map[string]any{"brand": "visa", "last4": "4242", "exp_month": 12, "exp_year": time.Now().Year() + 5},
-	}
-	f.paymentMethods[id] = pm
-	return pm, nil
-}
-
-func (f *FakeStripe) attachPaymentMethod(id string, p map[string]any) (any, error) {
-	pm, err := f.paymentMethod(id)
-	if err != nil {
-		return nil, err
-	}
-	customerID, _ := p["customer"].(string)
-	if customerID == "" {
-		return nil, missingParam("customer")
-	}
-	if _, err := f.customer(customerID); err != nil {
-		return nil, err
-	}
-	pm["customer"] = customerID
-	return pm, nil
-}
-
 // createSubscription creates an active subscription, or a trialing one when
 // trial_end is in the future.
 func (f *FakeStripe) createSubscription(p map[string]any) (any, error) {

@@ -76,6 +76,11 @@ var (
 	// changes nothing.
 	ErrInvalidWebhookPayload = errors.New("cashier: invalid webhook payload")
 
+	// ErrInvalidPaymentMethod reports a payment method that is attached to
+	// another customer, or to none, where the call needs one of the
+	// customer's own.
+	ErrInvalidPaymentMethod = errors.New("cashier: invalid payment method")
+
 	// ErrIncompletePayment reports a payment that needs more from the
 	// customer: a new payment method, an extra step such as 3D Secure, or a
 	// confirmation. The error is an [*IncompletePaymentError], which holds
