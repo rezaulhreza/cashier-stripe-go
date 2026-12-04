@@ -2,6 +2,7 @@ package cashiertest
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -171,7 +172,7 @@ func (f *FakeStripe) newPaymentIntent(amount int64, currency, customerID string)
 	pi := map[string]any{
 		"id": id, "object": "payment_intent", "amount": amount, "currency": currency, "created": time.Now().Unix(),
 		"livemode": false, "client_secret": id + "_secret_fake", "status": "requires_payment_method",
-		"capture_method": "automatic", "metadata": map[string]any{},
+		"capture_method": "automatic", "metadata": map[string]any{}, "payment_method_types": []string{"card"},
 	}
 	if customerID != "" {
 		pi["customer"] = customerID
@@ -257,6 +258,33 @@ func (f *FakeStripe) paymentIntent(id string) (map[string]any, error) {
 		return nil, notFound("payment_intent", id)
 	}
 	return pi, nil
+}
+
+// paymentIntentView returns the payment intent with its customer and payment
+// method expanded when the request asks for them.
+func (f *FakeStripe) paymentIntentView(id string, p map[string]any) (any, error) {
+	pi, err := f.paymentIntent(id)
+	if err != nil {
+		return nil, err
+	}
+	out := maps.Clone(pi)
+	for _, field := range expandList(p) {
+		ref, _ := pi[field].(string)
+		if ref == "" {
+			continue
+		}
+		switch field {
+		case "customer":
+			if out[field], err = f.customer(ref); err != nil {
+				return nil, err
+			}
+		case "payment_method":
+			if out[field], err = f.paymentMethod(ref); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
 }
 
 func (f *FakeStripe) paymentIntentAction(id, action string, p map[string]any) (any, error) {

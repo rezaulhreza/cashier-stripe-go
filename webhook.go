@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -168,7 +167,7 @@ func (c *Cashier[M]) WebhookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
-			c.webhookError(w, r, http.StatusMethodNotAllowed, nil)
+			c.httpError(w, r, "webhook", http.StatusMethodNotAllowed, nil)
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
@@ -178,7 +177,7 @@ func (c *Cashier[M]) WebhookHandler() http.Handler {
 			if errors.As(err, &tooLarge) {
 				status = http.StatusRequestEntityTooLarge
 			}
-			c.webhookError(w, r, status, fmt.Errorf("cashier: read webhook body: %w", err))
+			c.httpError(w, r, "webhook", status, fmt.Errorf("cashier: read webhook body: %w", err))
 			return
 		}
 
@@ -187,25 +186,11 @@ func (c *Cashier[M]) WebhookHandler() http.Handler {
 		case err == nil:
 			w.WriteHeader(http.StatusOK)
 		case errors.Is(err, ErrInvalidSignature):
-			c.webhookError(w, r, http.StatusForbidden, err)
+			c.httpError(w, r, "webhook", http.StatusForbidden, err)
 		case errors.Is(err, ErrInvalidWebhookPayload):
-			c.webhookError(w, r, http.StatusBadRequest, err)
+			c.httpError(w, r, "webhook", http.StatusBadRequest, err)
 		default:
-			c.webhookError(w, r, http.StatusInternalServerError, err)
+			c.httpError(w, r, "webhook", http.StatusInternalServerError, err)
 		}
 	})
-}
-
-// webhookError writes status with its standard text and logs err, when set,
-// to Config.Logger.
-func (c *Cashier[M]) webhookError(w http.ResponseWriter, r *http.Request, status int, err error) {
-	if err != nil && c.cfg.Logger != nil {
-		level := slog.LevelWarn
-		if status >= http.StatusInternalServerError {
-			level = slog.LevelError
-		}
-		c.cfg.Logger.LogAttrs(r.Context(), level, "cashier: webhook failed",
-			slog.Int("status", status), slog.String("error", err.Error()))
-	}
-	http.Error(w, strings.ToLower(http.StatusText(status)), status)
 }

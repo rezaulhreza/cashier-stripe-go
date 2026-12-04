@@ -94,4 +94,13 @@ var (
 	// confirmation. The error is an [*IncompletePaymentError], which holds
 	// the [Payment].
 	ErrIncompletePayment = errors.New("cashier: incomplete payment")
+
+	// ErrPaymentNotFound reports a payment intent that Stripe does not have,
+	// or an ID that cannot name one in a request path.
+	ErrPaymentNotFound = errors.New("cashier: payment not found")
+
+	// ErrInvalidRedirect reports a redirect URL that could send the customer
+	// to another site: a host other than the request's host or an allowed
+	// one, or a scheme other than http or https.
+	ErrInvalidRedirect = errors.New("cashier: invalid redirect URL")
 )

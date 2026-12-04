@@ -160,8 +160,9 @@ func (p *Payment) path() (string, error) {
 }
 
 // IncompletePaymentError reports a payment that needs the customer. It wraps
-// [ErrIncompletePayment]. Send the customer to confirm the payment with
-// Payment.ClientSecret, or to update the payment method.
+// [ErrIncompletePayment]. Send the customer to the payment page at
+// Payment.ConfirmationURL, or confirm the payment in your own page with
+// Payment.ClientSecret.
 type IncompletePaymentError struct {
 	Payment *Payment
 	// Reason says what the payment needs.

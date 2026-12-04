@@ -30,6 +30,10 @@
 // more event types. [CreateWebhookEndpoint] and the stripe-webhook command
 // create the endpoint at Stripe.
 //
+// When a payment needs the customer, for example for 3D Secure, send them to
+// the payment page that [Cashier.PaymentHandler] serves; the address comes
+// from [Payment.ConfirmationURL].
+//
 // A [Config] holds the Stripe secret and the webhook secret. Its String,
 // GoString and LogValue methods print both as "[redacted]", so a configuration
 // that is logged or printed does not leak them.

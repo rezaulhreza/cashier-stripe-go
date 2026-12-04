@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Payment</title>
+<style>
+:root {
+	color-scheme: light dark;
+	--bg: #f4f4f2;
+	--panel: #ffffff;
+	--text: #1c1c1e;
+	--muted: #5c5c63;
+	--line: #d9d9d5;
+	--primary: #1c1c1e;
+	--on-primary: #ffffff;
+	--error-text: #a1261c;
+	--error-bg: #fbeae8;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #141416;
+		--panel: #1e1e21;
+		--text: #ececee;
+		--muted: #a3a3ab;
+		--line: #36363b;
+		--primary: #ececee;
+		--on-primary: #141416;
+		--error-text: #ffb4aa;
+		--error-bg: #3a1714;
+	}
+}
+* { box-sizing: border-box; }
+body {
+	margin: 0;
+	min-height: 100vh;
+	display: grid;
+	place-items: center;
+	padding: 1.5rem 1rem;
+	background: var(--bg);
+	color: var(--text);
+	font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main {
+	width: 100%;
+	max-width: 28rem;
+	padding: 2rem 1.5rem;
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 0.75rem;
+}
+.amount {
+	margin: 0 0 0.25rem;
+	font-size: 2rem;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+h1 { margin: 0 0 0.5rem; font-size: 1.25rem; font-weight: 600; }
+p { margin: 0 0 1rem; }
+.muted { color: var(--muted); }
+.error {
+	padding: 0.75rem 1rem;
+	border-radius: 0.5rem;
+	background: var(--error-bg);
+	color: var(--error-text);
+}
+#payment-element { margin: 1.25rem 0; }
+.button {
+	display: block;
+	width: 100%;
+	margin-top: 0.75rem;
+	padding: 0.75rem 1rem;
+	border: 1px solid var(--primary);
+	border-radius: 0.5rem;
+	background: var(--primary);
+	color: var(--on-primary);
+	font: inherit;
+	font-weight: 600;
+	text-align: center;
+	text-decoration: none;
+	cursor: pointer;
+}
+.button.secondary { background: transparent; color: var(--text); border-color: var(--line); font-weight: 500; }
+.button:disabled { opacity: 0.6; cursor: progress; }
+.button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+[hidden] { display: none !important; }
+</style>
+<script src="https://js.stripe.com/endive/stripe.js"></script>
+</head>
+<body>
+<main>
+	<p class="amount">{{.Amount}}</p>
+	<div aria-live="polite">
+		<section data-status="requires_payment_method"{{if ne .Status "requires_payment_method"}} hidden{{end}}>
+			<h1>Confirm your payment</h1>
+			<p class="muted">Enter your payment details to complete this payment.</p>
+		</section>
+		<section data-status="requires_action requires_confirmation"{{if and (ne .Status "requires_action") (ne .Status "requires_confirmation")}} hidden{{end}}>
+			<h1>Confirm your payment</h1>
+			<p class="muted">Your bank needs you to confirm this payment before it goes through.</p>
+		</section>
+		<section data-status="processing"{{if ne .Status "processing"}} hidden{{end}}>
+			<h1>Payment processing</h1>
+			<p class="muted">The payment is still being processed. Reload this page later to see the result.</p>
+		</section>
+		<section data-status="requires_capture"{{if ne .Status "requires_capture"}} hidden{{end}}>
+			<h1>Payment authorised</h1>
+			<p class="muted">The payment is authorised and will be taken shortly.</p>
+		</section>
+		<section data-status="succeeded"{{if ne .Status "succeeded"}} hidden{{end}}>
+			<h1>Payment complete</h1>
+			<p class="muted">Thank you. The payment went through.</p>
+		</section>
+		<section data-status="canceled"{{if ne .Status "canceled"}} hidden{{end}}>
+			<h1>Payment cancelled</h1>
+			<p class="muted">This payment was cancelled, so nothing was taken.</p>
+		</section>
+		<p id="error" class="error" role="alert"{{if not .ErrorMessage}} hidden{{end}}>{{.ErrorMessage}}</p>
+	</div>
+	<noscript><p class="error">Turn on JavaScript to confirm this payment.</p></noscript>
+
+	<form id="pay-form" data-status="requires_payment_method" hidden>
+		<div id="payment-element"></div>
+		<button id="pay" class="button" type="submit">Pay {{.Amount}}</button>
+	</form>
+	<button id="confirm" class="button" type="button" data-status="requires_action requires_confirmation" hidden>Confirm payment</button>
+	<a id="back" class="button secondary" href="{{.RedirectURL}}">Go back</a>
+</main>
+<script type="application/json" id="payment-data">{"key":{{.StripeKey}},"clientSecret":{{.ClientSecret}},"status":{{.Status}},"type":{{.PaymentMethodType}},"name":{{.Name}},"email":{{.Email}},"redirect":{{.RedirectURL}}}</script>
+<script>
+(function () {
+	"use strict";
+	if (typeof Stripe !== "function") {
+		showError("The payment form could not load. Check your connection and reload the page.");
+		return;
+	}
+	var data = JSON.parse(document.getElementById("payment-data").textContent);
+	var stripe = Stripe(data.key);
+	var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+	var form = document.getElementById("pay-form");
+	var payButton = document.getElementById("pay");
+	var confirmButton = document.getElementById("confirm");
+	var back = document.getElementById("back");
+	var status = data.status;
+	var elements = null;
+
+	function showError(message) {
+		var box = document.getElementById("error");
+		box.textContent = message || "";
+		box.hidden = !message;
+	}
+
+	function returnURL() {
+		var url = new URL(window.location.href);
+		["payment_intent", "payment_intent_client_secret", "redirect_status"].forEach(function (key) {
+			url.searchParams.delete(key);
+		});
+		return url.toString();
+	}
+
+	function updateBack() {
+		var url = new URL(data.redirect, window.location.href);
+		var message = document.getElementById("error").textContent;
+		url.searchParams.set("success", status === "succeeded" ? "true" : "false");
+		if (message) {
+			url.searchParams.set("message", message);
+		} else {
+			url.searchParams.delete("message");
+		}
+		back.href = url.toString();
+	}
+
+	function mountPaymentElement() {
+		if (elements) {
+			return;
+		}
+		elements = stripe.elements({
+			clientSecret: data.clientSecret,
+			appearance: { theme: dark ? "night" : "stripe" }
+		});
+		var options = { defaultValues: { billingDetails: { name: data.name, email: data.email } } };
+		if (data.type) {
+			options.paymentMethodOrder = [data.type];
+		}
+		elements.create("payment", options).mount("#payment-element");
+	}
+
+	function show(next) {
+		status = next;
+		document.querySelectorAll("[data-status]").forEach(function (el) {
+			el.hidden = el.getAttribute("data-status").split(" ").indexOf(status) === -1;
+		});
+		if (status === "requires_payment_method") {
+			mountPaymentElement();
+		}
+		updateBack();
+	}
+
+	function setBusy(button, busy) {
+		if (busy) {
+			button.setAttribute("data-label", button.textContent);
+			button.textContent = "Processing…";
+		} else if (button.hasAttribute("data-label")) {
+			button.textContent = button.getAttribute("data-label");
+		}
+		button.disabled = busy;
+	}
+
+	function finish(button, result) {
+		setBusy(button, false);
+		if (result.error) {
+			showError(result.error.message);
+			show(result.error.payment_intent ? result.error.payment_intent.status : status);
+			return;
+		}
+		showError("");
+		show(result.paymentIntent.status);
+	}
+
+	form.addEventListener("submit", function (event) {
+		event.preventDefault();
+		setBusy(payButton, true);
+		showError("");
+		stripe.confirmPayment({
+			elements: elements,
+			confirmParams: { return_url: returnURL() },
+			redirect: "if_required"
+		}).then(function (result) { finish(payButton, result); });
+	});
+
+	confirmButton.addEventListener("click", function () {
+		setBusy(confirmButton, true);
+		showError("");
+		var step = status === "requires_action"
+			? stripe.handleNextAction({ clientSecret: data.clientSecret })
+			: stripe.confirmPayment({
+				clientSecret: data.clientSecret,
+				confirmParams: { return_url: returnURL() },
+				redirect: "if_required"
+			});
+		step.then(function (result) { finish(confirmButton, result); });
+	});
+
+	show(status);
+})();
+</script>
+</body>
+</html>

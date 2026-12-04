@@ -2,6 +2,7 @@ package cashier_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -103,4 +104,33 @@ func ExampleCashier_WebhookHandler() {
 	mux.Handle("POST /stripe/webhook", c.WebhookHandler())
 	fmt.Println("ready")
 	// Output: ready
+}
+
+func ExampleCashier_PaymentHandler() {
+	store := cashiertest.NewMemoryStore()
+	store.AddBillable(int64(1))
+	c, err := cashier.New[*User](cashier.Config{
+		Secret:         "sk_test_123",
+		Key:            "pk_test_123",
+		PaymentPageURL: "https://example.com/stripe/payment",
+		Backends:       cashiertest.NewFakeStripe().Backends(),
+	}, store)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("GET /stripe/payment/{id}", c.PaymentHandler())
+
+	// A card that needs 3D Secure leaves the payment waiting for the customer.
+	ctx := context.Background()
+	user := &User{ID: 1, Email: "ada@example.com"}
+	_, err = c.For(user).Charge(ctx, 1500, "pm_card_threeDSecure2Required", nil)
+	var incomplete *cashier.IncompletePaymentError
+	if errors.As(err, &incomplete) {
+		link, err := incomplete.Payment.ConfirmationURL("/orders")
+		fmt.Println(link, err)
+	}
+	// Output: https://example.com/stripe/payment/pi_fake_1?redirect=%2Forders <nil>
 }

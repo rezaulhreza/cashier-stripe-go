@@ -31,3 +31,6 @@ func NewInvoiceLineItem(inv *Invoice, li *stripe.InvoiceLineItem) *InvoiceLineIt
 func NewBalanceTransaction[M BillableModel](cu *Customer[M], tx *stripe.CustomerBalanceTransaction) (*CustomerBalanceTransaction, error) {
 	return cu.account().newBalanceTransaction(tx)
 }
+
+// CheckRedirect exposes the payment page's redirect check to external tests.
+var CheckRedirect = checkRedirect

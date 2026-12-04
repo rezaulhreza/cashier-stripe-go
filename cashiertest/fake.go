@@ -38,8 +38,8 @@ type Request struct {
 //
 // The fake answers the endpoints that the library's customer, billing
 // portal, tax ID, payment method, charge, subscription, invoice, discount,
-// balance, usage and Checkout methods and [cashier.CreateWebhookEndpoint]
-// use. Any other
+// balance, usage and Checkout methods, the payment page and
+// [cashier.CreateWebhookEndpoint] use. Any other
 // request returns [ErrUnsupportedRequest]. Customer IDs are cus_fake_1,
 // cus_fake_2 and so on; tax IDs are txi_fake_<n>, setup intents
 // seti_fake_<n>, payment intents pi_fake_<n>, refunds re_fake_<n>,
@@ -92,8 +92,10 @@ type Request struct {
 // items less the discounts, without tax. Like the current Stripe API, it
 // takes the ui_mode values hosted_page, embedded_page and elements only.
 //
-// A customer read expands invoice_settings.default_payment_method when the
-// request asks for it.
+// A customer read expands invoice_settings.default_payment_method, and a
+// payment intent read expands customer and payment_method, when the request
+// asks for it. A payment intent accepts the "card" payment method type unless
+// the request sets payment_method_types.
 //
 // A webhook endpoint is created enabled, with the signing secret
 // whsec_fake_<n> in the create response only; an update with "disabled"
@@ -325,7 +327,7 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 	case seg[1] == "payment_intents" && len(seg) == 2 && method == http.MethodPost:
 		return f.createPaymentIntent(p)
 	case seg[1] == "payment_intents" && len(seg) == 3 && method == http.MethodGet:
-		return f.paymentIntent(seg[2])
+		return f.paymentIntentView(seg[2], p)
 	case seg[1] == "payment_intents" && len(seg) == 4 && method == http.MethodPost:
 		return f.paymentIntentAction(seg[2], seg[3], p)
 	case seg[1] == "webhook_endpoints" && len(seg) == 2 && method == http.MethodPost:

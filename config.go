@@ -3,6 +3,7 @@ package cashier
 import (
 	"context"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"math"
 	"os"
@@ -47,6 +48,22 @@ type Config struct {
 
 	// CurrencyLocale is the locale used to format amounts, for example "en_GB".
 	CurrencyLocale string
+
+	// PaymentPageURL is the absolute URL where [Cashier.PaymentHandler] is
+	// mounted, without the payment ID, for example
+	// "https://example.com/stripe/payment". [Payment.ConfirmationURL] adds
+	// the ID to it, for links in emails.
+	PaymentPageURL string
+
+	// PaymentRedirectHosts lists the host names, besides the request's own
+	// host, that the payment page may send the customer back to. Leave it
+	// empty to allow only the request's host.
+	PaymentRedirectHosts []string
+
+	// PaymentTemplate replaces the payment page's built-in template.
+	// [Cashier.PaymentHandler] executes it with a *[PaymentPage]. When nil,
+	// the built-in page is used.
+	PaymentTemplate *template.Template `json:"-"`
 
 	// BillingPortalReturnURL is where the Stripe billing portal sends the
 	// customer back to.
@@ -154,6 +171,9 @@ func (c Config) LogValue() slog.Value {
 		slog.String("Path", v.Path),
 		slog.String("Currency", v.Currency),
 		slog.String("CurrencyLocale", v.CurrencyLocale),
+		slog.String("PaymentPageURL", v.PaymentPageURL),
+		slog.Any("PaymentRedirectHosts", v.PaymentRedirectHosts),
+		slog.Bool("PaymentTemplate", v.PaymentTemplate),
 		slog.String("BillingPortalReturnURL", v.BillingPortalReturnURL),
 		slog.Bool("KeepPastDueSubscriptionsActive", v.KeepPastDueSubscriptionsActive),
 		slog.Bool("KeepIncompleteSubscriptionsActive", v.KeepIncompleteSubscriptionsActive),
@@ -171,6 +191,9 @@ type configView struct {
 	Secret, Key, WebhookSecret        string
 	WebhookTolerance                  time.Duration
 	Path, Currency, CurrencyLocale    string
+	PaymentPageURL                    string
+	PaymentRedirectHosts              []string
+	PaymentTemplate                   bool
 	BillingPortalReturnURL            string
 	KeepPastDueSubscriptionsActive    bool
 	KeepIncompleteSubscriptionsActive bool
@@ -188,6 +211,9 @@ func (c Config) view() configView {
 		Path:                              c.Path,
 		Currency:                          c.Currency,
 		CurrencyLocale:                    c.CurrencyLocale,
+		PaymentPageURL:                    c.PaymentPageURL,
+		PaymentRedirectHosts:              c.PaymentRedirectHosts,
+		PaymentTemplate:                   c.PaymentTemplate != nil,
 		BillingPortalReturnURL:            c.BillingPortalReturnURL,
 		KeepPastDueSubscriptionsActive:    c.KeepPastDueSubscriptionsActive,
 		KeepIncompleteSubscriptionsActive: c.KeepIncompleteSubscriptionsActive,
