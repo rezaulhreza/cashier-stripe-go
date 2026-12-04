@@ -2,6 +2,8 @@ package cashier_test
 
 import (
 	"errors"
+	"net/http"
+	"slices"
 	"testing"
 
 	cashier "github.com/rezaulhreza/cashier-stripe-go"
@@ -63,15 +65,15 @@ func TestCustomerCanPay(t *testing.T) {
 	ctx := t.Context()
 	c, fake, u := fakeCustomer(t)
 	cu := c.For(u)
-	p, err := cu.Pay(ctx, 1000, cashier.Options{"payment_method_types": []string{"card"}})
+	p, err := cu.Pay(ctx, 1000, cashier.Options{"payment_method_types": []string{"card"}, "allowed_payment_method_types": []string{"card"}})
 	if err != nil {
 		t.Fatalf("Pay: %v", err)
 	}
 	if !p.RequiresPaymentMethod() || p.PaymentIntent.AutomaticPaymentMethods == nil || !p.PaymentIntent.AutomaticPaymentMethods.Enabled {
 		t.Fatalf("payment = %+v", p.PaymentIntent)
 	}
-	if form := fake.Requests()[1].Params; form.Has("payment_method_types[0]") {
-		t.Fatalf("payment_method_types sent: %v", form)
+	if form := fake.Requests()[1].Params; form.Has("payment_method_types[0]") || form.Has("allowed_payment_method_types[0]") {
+		t.Fatalf("payment method types sent: %v", form)
 	}
 	found, err := cu.FindPayment(ctx, p.PaymentIntent.ID)
 	if err != nil || found.PaymentIntent.ID != p.PaymentIntent.ID {
@@ -88,14 +90,51 @@ func TestCustomerCanPay(t *testing.T) {
 func TestCustomerCanPayWith(t *testing.T) {
 	t.Parallel()
 	c, fake, u := fakeCustomer(t)
-	p, err := c.For(u).PayWith(t.Context(), 500, []string{"card", "sepa_debit"},
-		cashier.Options{"automatic_payment_methods": cashier.Options{"enabled": true}, "currency": "eur"})
+	p, err := c.For(u).PayWith(t.Context(), 500, []string{"card", "sepa_debit"}, cashier.Options{
+		"automatic_payment_methods": cashier.Options{"enabled": true}, "payment_method_types": []string{"card"}, "currency": "eur",
+	})
 	if err != nil || p.Amount() != "€5.00" {
 		t.Fatalf("PayWith = %+v, %v", p, err)
 	}
+	if got := p.PaymentIntent.PaymentMethodTypes; !slices.Equal(got, []string{"card", "sepa_debit"}) {
+		t.Fatalf("payment method types = %v", got)
+	}
 	form := fake.Requests()[1].Params
-	if form.Get("payment_method_types[0]") != "card" || form.Get("payment_method_types[1]") != "sepa_debit" || form.Has("automatic_payment_methods[enabled]") {
+	if form.Get("allowed_payment_method_types[0]") != "card" || form.Get("allowed_payment_method_types[1]") != "sepa_debit" ||
+		form.Has("automatic_payment_methods[enabled]") || form.Has("payment_method_types[0]") {
 		t.Fatalf("request = %v", form)
+	}
+}
+
+func TestPayWithLeavesOutTypesThatDoNotSuitTheCurrency(t *testing.T) {
+	t.Parallel()
+	c, _, u := fakeCustomer(t)
+	p, err := c.For(u).PayWith(t.Context(), 500, []string{"card", "ideal"}, cashier.Options{"currency": "gbp"})
+	if err != nil {
+		t.Fatalf("PayWith: %v", err)
+	}
+	if got := p.PaymentIntent.PaymentMethodTypes; !slices.Equal(got, []string{"card"}) {
+		t.Fatalf("payment method types = %v, want [card]", got)
+	}
+}
+
+func TestFakeStripeRefusesPaymentMethodTypes(t *testing.T) {
+	t.Parallel()
+	c, _, u := fakeCustomer(t)
+	cu := c.For(u)
+	for name, opts := range map[string]cashier.Options{
+		"payment_method_types": {"payment_method_types": []string{"card"}},
+		"allowed with automatic": {
+			"allowed_payment_method_types": []string{"card"}, "automatic_payment_methods": cashier.Options{"enabled": true},
+		},
+		"allowed with excluded": {
+			"allowed_payment_method_types": []string{"card"}, "excluded_payment_method_types": []string{"ideal"},
+		},
+	} {
+		var se *stripe.Error
+		if _, err := cu.CreatePayment(t.Context(), 500, opts); !errors.As(err, &se) || se.HTTPStatusCode != http.StatusBadRequest {
+			t.Errorf("%s: CreatePayment error = %v, want a 400", name, err)
+		}
 	}
 }
 

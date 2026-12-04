@@ -106,7 +106,7 @@ func TestRedirectCheck(t *testing.T) {
 func TestPaymentPageIgnoresAnUnsupportedPaymentMethodType(t *testing.T) {
 	t.Parallel()
 	c, _, u := paymentPageClient(t)
-	p, err := c.For(u).PayWith(t.Context(), 1000, []string{"card", "ideal"}, nil)
+	p, err := c.For(u).PayWith(t.Context(), 1000, []string{"card", "ideal"}, cashier.Options{"currency": "eur"})
 	if err != nil {
 		t.Fatalf("PayWith: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestPaymentPageIgnoresAnUnsupportedPaymentMethodType(t *testing.T) {
 func TestPaymentPageOffersASupportedPaymentMethodTypeFirst(t *testing.T) {
 	t.Parallel()
 	c, _, u := paymentPageClient(t)
-	p, err := c.For(u).PayWith(t.Context(), 1000, []string{"card", "ideal"}, nil)
+	p, err := c.For(u).PayWith(t.Context(), 1000, []string{"card", "ideal"}, cashier.Options{"currency": "eur"})
 	if err != nil {
 		t.Fatalf("PayWith: %v", err)
 	}

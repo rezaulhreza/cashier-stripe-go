@@ -109,6 +109,9 @@ func (f *FakeStripe) listPaymentMethods(p map[string]any) (any, error) {
 }
 
 func (f *FakeStripe) createSetupIntent(p map[string]any) (any, error) {
+	if err := checkPaymentMethodTypes(p); err != nil {
+		return nil, err
+	}
 	f.setupIntentSeq++
 	id := fmt.Sprintf("seti_fake_%d", f.setupIntentSeq)
 	si := map[string]any{
@@ -159,6 +162,53 @@ func limitOf[T any](p map[string]any, data []T) []T {
 	return data
 }
 
+// checkPaymentMethodTypes refuses the parameters that the pinned API
+// version refuses: payment_method_types, and allowed_payment_method_types
+// together with automatic_payment_methods, excluded_payment_method_types or
+// payment_method_configuration.
+func checkPaymentMethodTypes(p map[string]any) error {
+	if _, ok := p["payment_method_types"]; ok {
+		return invalidRequest("The `payment_method_types` parameter is no longer supported. Payment methods are now managed from your Dashboard settings.")
+	}
+	if _, ok := p["allowed_payment_method_types"]; !ok {
+		return nil
+	}
+	for _, k := range []string{"automatic_payment_methods", "excluded_payment_method_types", "payment_method_configuration"} {
+		if _, ok := p[k]; ok {
+			e := invalidRequest("You may only specify one of these parameters: allowed_payment_method_types, " + k + ".")
+			e.Param = "allowed_payment_method_types"
+			return e
+		}
+	}
+	return nil
+}
+
+// suitsCurrency reports whether the fake accepts the payment method type
+// typ for currency. Types that it does not name suit every currency.
+func suitsCurrency(typ, currency string) bool {
+	switch typ {
+	case "bancontact", "ideal", "sepa_debit":
+		return currency == "eur"
+	case "bacs_debit":
+		return currency == "gbp"
+	case "us_bank_account":
+		return currency == "usd"
+	}
+	return true
+}
+
+// compatibleTypes keeps the types that suit currency, in their order, as
+// Stripe does with allowed_payment_method_types.
+func compatibleTypes(types []string, currency string) []string {
+	out := []string{}
+	for _, t := range types {
+		if suitsCurrency(t, currency) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // Test payment method IDs that make a confirmation fail, as at Stripe.
 const (
 	declinedPaymentMethod = "pm_card_chargeDeclined"
@@ -182,6 +232,9 @@ func (f *FakeStripe) newPaymentIntent(amount int64, currency, customerID string)
 }
 
 func (f *FakeStripe) createPaymentIntent(p map[string]any) (any, error) {
+	if err := checkPaymentMethodTypes(p); err != nil {
+		return nil, err
+	}
 	amount, err := strconv.ParseInt(stringParam(p, "amount"), 10, 64)
 	if err != nil {
 		return nil, missingParam("amount")
@@ -205,8 +258,10 @@ func (f *FakeStripe) createPaymentIntent(p map[string]any) (any, error) {
 	if enabled, _ := pi["automatic_payment_methods"].(map[string]any); enabled != nil {
 		pi["automatic_payment_methods"] = map[string]any{"enabled": enabled["enabled"] == "true"}
 	}
-	if types, ok := p["payment_method_types"]; ok {
-		pi["payment_method_types"] = localeList(types)
+	if allowed, ok := p["allowed_payment_method_types"]; ok {
+		types := localeList(allowed)
+		pi["allowed_payment_method_types"] = types
+		pi["payment_method_types"] = compatibleTypes(types, pi["currency"].(string))
 	}
 	if pm := stringParam(p, "payment_method"); pm != "" {
 		pi["payment_method"] = pm
@@ -294,6 +349,9 @@ func (f *FakeStripe) paymentIntentAction(id, action string, p map[string]any) (a
 	}
 	switch action {
 	case "confirm":
+		if err := checkPaymentMethodTypes(p); err != nil {
+			return nil, err
+		}
 		return pi, f.confirmPaymentIntent(pi, p)
 	case "capture":
 		if pi["status"] != "requires_capture" {

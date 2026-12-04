@@ -2,6 +2,7 @@ package cashier_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	cashier "github.com/rezaulhreza/cashier-stripe-go"
@@ -44,6 +45,33 @@ func TestStripeCustomerCanPay(t *testing.T) {
 	found, err := cu.FindPayment(ctx, p.PaymentIntent.ID)
 	if err != nil || found == nil || found.PaymentIntent.ID != p.PaymentIntent.ID {
 		t.Fatalf("FindPayment = %+v, %v", found, err)
+	}
+}
+
+func TestStripeCustomerCanPayWith(t *testing.T) {
+	ctx := t.Context()
+	c, u := newStripeCustomer(t)
+	cu := c.For(u)
+	p, err := cu.PayWith(ctx, 1000, []string{"card", "ideal"}, cashier.Options{
+		"currency": "eur", "automatic_payment_methods": cashier.Options{"enabled": true}, "payment_method_types": []string{"card"},
+	})
+	if err != nil {
+		t.Fatalf("PayWith: %v", err)
+	}
+	if got := p.PaymentIntent.PaymentMethodTypes; !slices.Equal(got, []string{"card", "ideal"}) {
+		t.Fatalf("payment method types = %v, want [card ideal]", got)
+	}
+	usd, err := cu.PayWith(ctx, 1000, []string{"card", "ideal"}, cashier.Options{"currency": "usd"})
+	if err != nil {
+		t.Fatalf("PayWith(usd): %v", err)
+	}
+	if got := usd.PaymentIntent.PaymentMethodTypes; !slices.Equal(got, []string{"card"}) {
+		t.Fatalf("usd payment method types = %v, want [card]", got)
+	}
+	for _, pay := range []*cashier.Payment{p, usd} {
+		if err := pay.Cancel(ctx, nil); err != nil {
+			t.Errorf("Cancel: %v", err)
+		}
 	}
 }
 

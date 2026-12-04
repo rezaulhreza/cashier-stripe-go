@@ -95,7 +95,12 @@ type Request struct {
 // A customer read expands invoice_settings.default_payment_method, and a
 // payment intent read expands customer and payment_method, when the request
 // asks for it. A payment intent accepts the "card" payment method type unless
-// the request sets payment_method_types.
+// the request sets allowed_payment_method_types; then it accepts the allowed
+// types that suit its currency (ideal, sepa_debit and bancontact need eur,
+// bacs_debit gbp, us_bank_account usd). Like the current Stripe API, a
+// payment or setup intent refuses payment_method_types, and refuses
+// allowed_payment_method_types together with automatic_payment_methods,
+// excluded_payment_method_types or payment_method_configuration.
 //
 // A webhook endpoint is created enabled, with the signing secret
 // whsec_fake_<n> in the create response only; an update with "disabled"

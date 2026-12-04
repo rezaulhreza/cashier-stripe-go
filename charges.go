@@ -30,18 +30,26 @@ func (cu *Customer[M]) Charge(ctx context.Context, amount int64, paymentMethod s
 // Pay creates a payment of amount for the customer, which the customer then
 // completes in the browser with Stripe.js and the payment's client secret.
 // Stripe offers the payment methods that are turned on in the Dashboard.
-// Keys in opts go to Stripe; "payment_method_types" is ignored.
+// Keys in opts go to Stripe; "payment_method_types" and
+// "allowed_payment_method_types" are ignored.
 func (cu *Customer[M]) Pay(ctx context.Context, amount int64, opts Options) (*Payment, error) {
 	params := mergeOptions(opts, Options{"automatic_payment_methods": Options{"enabled": true}})
 	delete(params, "payment_method_types")
+	delete(params, "allowed_payment_method_types")
 	return cu.CreatePayment(ctx, amount, params)
 }
 
 // PayWith is [Customer.Pay] limited to the given payment method types, such
-// as "card" or "sepa_debit". "automatic_payment_methods" in opts is ignored.
+// as "card" or "sepa_debit". It sends them as "allowed_payment_method_types":
+// Stripe leaves out the types that do not suit the currency, amount or
+// customer, and lists the rest in the payment's PaymentMethodTypes.
+// "automatic_payment_methods" and "payment_method_types" in opts are
+// ignored, because the pinned API version refuses them together with this
+// list.
 func (cu *Customer[M]) PayWith(ctx context.Context, amount int64, paymentMethods []string, opts Options) (*Payment, error) {
-	params := mergeOptions(opts, Options{"payment_method_types": paymentMethods})
+	params := mergeOptions(opts, Options{"allowed_payment_method_types": paymentMethods})
 	delete(params, "automatic_payment_methods")
+	delete(params, "payment_method_types")
 	return cu.CreatePayment(ctx, amount, params)
 }
 
