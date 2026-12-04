@@ -90,7 +90,7 @@ func (f *FakeStripe) createSubscription(p map[string]any) (any, error) {
 		"id": fmt.Sprintf("sub_fake_%d", f.subscriptionSeq), "object": "subscription", "customer": customerID,
 		"created": now.Unix(), "livemode": false, "cancel_at_period_end": false, "status": "active",
 		"billing_mode": map[string]any{"type": "classic"}, "metadata": map[string]any{},
-		"collection_method": "charge_automatically",
+		"collection_method": "charge_automatically", "discounts": []string{},
 	}
 	var items []map[string]any
 	for _, raw := range indexed(p["items"]) {
@@ -102,6 +102,9 @@ func (f *FakeStripe) createSubscription(p map[string]any) (any, error) {
 	}
 	if len(items) == 0 {
 		return nil, missingParam("items")
+	}
+	if err := f.setSubscriptionDiscounts(s, p); err != nil {
+		return nil, err
 	}
 	f.subItems[s["id"].(string)] = items
 	f.applySubscription(s, p)
@@ -194,10 +197,25 @@ func (f *FakeStripe) getSubscription(id string, p map[string]any) (any, error) {
 	return f.expandSubscription(f.subscriptionView(s), p), nil
 }
 
+// setSubscriptionDiscounts replaces the subscription's discounts when the
+// request sends "discounts".
+func (f *FakeStripe) setSubscriptionDiscounts(s, p map[string]any) error {
+	if _, ok := p["discounts"]; !ok {
+		return nil
+	}
+	ids, err := f.newDiscounts(p["discounts"], map[string]any{"subscription": s["id"], "customer": s["customer"]})
+	if err != nil {
+		return err
+	}
+	s["discounts"] = append([]string{}, ids...)
+	return nil
+}
+
 // expandSubscription expands latest_invoice, with its payments when the
-// request asks for latest_invoice.payments.
+// request asks for latest_invoice.payments, and the discounts.
 func (f *FakeStripe) expandSubscription(view, p map[string]any) map[string]any {
 	expand := expandList(p)
+	f.expandDiscounts(view, expand)
 	if !slices.ContainsFunc(expand, func(e string) bool { return e == "latest_invoice" || strings.HasPrefix(e, "latest_invoice.") }) {
 		return view
 	}
@@ -246,6 +264,9 @@ func (f *FakeStripe) updateSubscription(id string, p map[string]any) (any, error
 	}
 	if len(items) == 0 {
 		return nil, apiError(http.StatusBadRequest, stripe.ErrorTypeInvalidRequest, "", "A subscription needs at least one item.")
+	}
+	if err := f.setSubscriptionDiscounts(s, p); err != nil {
+		return nil, err
 	}
 	f.subItems[id] = items
 	f.applySubscription(s, p)

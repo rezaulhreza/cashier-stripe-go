@@ -37,13 +37,13 @@ type Request struct {
 // concurrent use.
 //
 // The fake answers the endpoints that the library's customer, billing
-// portal, tax ID, payment method, charge, subscription and invoice methods
-// use. Any other
+// portal, tax ID, payment method, charge, subscription, invoice and
+// discount methods use. Any other
 // request returns [ErrUnsupportedRequest]. Customer IDs are cus_fake_1,
 // cus_fake_2 and so on; tax IDs are txi_fake_<n>, setup intents
 // seti_fake_<n>, payment intents pi_fake_<n>, refunds re_fake_<n>,
-// subscriptions sub_fake_<n>, items si_fake_<n>, invoices in_fake_<n> and
-// invoice items ii_fake_<n>.
+// subscriptions sub_fake_<n>, items si_fake_<n>, invoices in_fake_<n>,
+// invoice items ii_fake_<n> and discounts di_fake_<n>.
 //
 // Add prices with [FakeStripe.AddPrice] or [FakeStripe.AddMeteredPrice]
 // before a subscription uses them. Every payment method ID that starts with
@@ -70,6 +70,13 @@ type Request struct {
 // customer's pending invoice items. The fake calculates no tax and no
 // prorations.
 //
+// Add coupons with [FakeStripe.AddPercentCoupon] or
+// [FakeStripe.AddAmountCoupon], and promotion codes with
+// [FakeStripe.AddPromotionCode]. Discounts on subscriptions and draft
+// invoices replace the earlier ones; on an invoice they lower the total, on a
+// subscription they change no invoice. Discounts come as IDs unless the
+// request expands them.
+//
 // A customer read expands invoice_settings.default_payment_method when the
 // request asks for it. A customer stores these parameters: name, email, phone, description, address,
 // metadata, preferred_locales, tax_exempt and invoice_settings. The fake records every other
@@ -93,6 +100,9 @@ type FakeStripe struct {
 	invoiceLines      map[string][]map[string]any
 	invoiceItems      []map[string]any
 	invoicePayments   map[string][]map[string]any
+	coupons           map[string]map[string]any
+	promotionCodes    map[string]map[string]any
+	discounts         map[string]map[string]any
 	customerSeq       int
 	taxIDSeq          int
 	sessionSeq        int
@@ -107,6 +117,7 @@ type FakeStripe struct {
 	invoiceSeq        int
 	lineSeq           int
 	invoicePaymentSeq int
+	discountSeq       int
 	requests          []Request
 }
 
@@ -128,6 +139,9 @@ func NewFakeStripe() *FakeStripe {
 		invoices:        make(map[string]map[string]any),
 		invoiceLines:    make(map[string][]map[string]any),
 		invoicePayments: make(map[string][]map[string]any),
+		coupons:         make(map[string]map[string]any),
+		promotionCodes:  make(map[string]map[string]any),
+		discounts:       make(map[string]map[string]any),
 	}
 }
 
@@ -276,6 +290,12 @@ func (f *FakeStripe) route(method, path string, p map[string]any) (any, error) {
 		return f.listInvoicePayments(p)
 	case seg[1] == "invoices":
 		return f.routeInvoices(method, seg[2:], p)
+	case seg[1] == "coupons" && len(seg) == 3 && method == http.MethodGet:
+		return f.coupon(seg[2])
+	case seg[1] == "promotion_codes" && len(seg) == 2 && method == http.MethodGet:
+		return f.listPromotionCodes(p)
+	case seg[1] == "promotion_codes" && len(seg) == 3 && method == http.MethodGet:
+		return f.promotionCode(seg[2])
 	case seg[1] == "subscriptions" && len(seg) == 2 && method == http.MethodPost:
 		return f.createSubscription(p)
 	case seg[1] == "subscriptions" && len(seg) == 3 && method == http.MethodGet:

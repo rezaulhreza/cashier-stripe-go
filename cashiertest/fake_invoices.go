@@ -156,7 +156,7 @@ func (f *FakeStripe) newInvoice(c map[string]any, currency string) map[string]an
 		"created": time.Now().Unix(), "livemode": false, "collection_method": "charge_automatically",
 		"customer_tax_exempt": c["tax_exempt"], "metadata": map[string]any{}, "auto_advance": false,
 		"starting_balance": 0, "ending_balance": nil, "amount_paid": 0, "total_taxes": []any{},
-		"total_discount_amounts": []any{}, "discounts": []any{}, "account_tax_ids": nil,
+		"total_discount_amounts": []any{}, "discounts": []string{}, "account_tax_ids": nil,
 	}
 	f.invoices[id] = inv
 	f.invoiceLines[id] = nil
@@ -220,13 +220,13 @@ func (f *FakeStripe) applyInvoice(inv, p map[string]any) {
 	}
 }
 
-// totals sets the amounts of a draft invoice from its lines.
+// totals sets the amounts of a draft invoice from its lines and discounts.
 func (f *FakeStripe) totals(inv map[string]any) {
 	var subtotal int64
 	for _, line := range f.invoiceLines[inv["id"].(string)] {
 		subtotal += line["amount"].(int64)
 	}
-	total := subtotal
+	total := subtotal - f.invoiceDiscount(inv, subtotal)
 	inv["subtotal"], inv["subtotal_excluding_tax"] = subtotal, subtotal
 	inv["total"], inv["total_excluding_tax"] = total, total
 	inv["amount_due"], inv["amount_remaining"] = total, total
@@ -253,9 +253,11 @@ func (f *FakeStripe) getInvoice(id string, p map[string]any) (any, error) {
 func (f *FakeStripe) invoiceView(inv, p map[string]any) map[string]any {
 	out := maps.Clone(inv)
 	out["lines"] = list(f.invoiceLines[inv["id"].(string)])
-	if slices.Contains(expandList(p), "payments") {
+	expand := expandList(p)
+	if slices.Contains(expand, "payments") {
 		out["payments"] = list(f.invoicePayments[inv["id"].(string)])
 	}
+	f.expandDiscounts(out, expand)
 	return out
 }
 
@@ -263,6 +265,16 @@ func (f *FakeStripe) updateInvoice(id string, p map[string]any) (any, error) {
 	inv, err := f.invoice(id)
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := p["discounts"]; ok {
+		if inv["status"] != "draft" {
+			return nil, invalidRequest("You can only change the discounts of a draft invoice.")
+		}
+		ids, err := f.newDiscounts(p["discounts"], map[string]any{"invoice": id, "customer": inv["customer"]})
+		if err != nil {
+			return nil, err
+		}
+		inv["discounts"] = append([]string{}, ids...)
 	}
 	f.applyInvoice(inv, p)
 	if inv["status"] == "draft" {
