@@ -35,7 +35,7 @@ Package documentation: https://pkg.go.dev/github.com/rezaulhreza/cashier-stripe-
 Requires Go 1.25 or later.
 
 ```bash
-go get github.com/rezaulhreza/cashier-stripe-go@v0.2.0
+go get github.com/rezaulhreza/cashier-stripe-go@v1.0.0
 ```
 
 The module has these packages:
