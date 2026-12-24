@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/stripe/stripe-go/v87 v87.2.0
+	github.com/stripe/stripe-go/v87 v87.3.0
 )
 
 require (
